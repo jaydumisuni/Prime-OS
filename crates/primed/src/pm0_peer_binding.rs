@@ -2,7 +2,10 @@
 //! The trusted launcher must own the unreaped child, verified artifact,
 //! workload membership, isolation and principal/session mapping. This module
 //! pins process lifetime and checks kernel credentials on each message.
-use prime_contracts::{ControlBundleState, ControlSessionBinding, ControlSessionState, LoginState};
+use prime_contracts::{
+    ControlBundleState, ControlSessionBinding, ControlSessionState, HostProjection, LoginState,
+    CAPABILITY_INTERFACE, CAPABILITY_INTERFACE_VERSION,
+};
 use serde::Deserialize;
 use std::io;
 use std::mem::{size_of, zeroed};
@@ -26,6 +29,7 @@ pub enum PeerError {
     Inactive,
     WrongSender,
     InvalidFrame,
+    DisclosureUnavailable,
     Io,
 }
 
@@ -348,6 +352,127 @@ impl AdmittedPeer {
     }
 }
 
+/// Candidate Core-issued read authority. It is not a wire credential or a
+/// renderer-supplied identity. Until real Auth/Profile/CAB admission exists,
+/// only a trusted caller can supply this exact current decision snapshot.
+/// No sensitive inventory, history, export or effect is covered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryReadDecision {
+    pub binding: ControlSessionBinding,
+    pub descriptor_version: String,
+    pub bundle_generation: String,
+    pub policy_revision: String,
+    pub classification_revision: String,
+    pub decision_id: Uuid,
+    pub ordinary_host_summary: bool,
+    pub valid_until_boottime_ns: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopedInventorySummary {
+    pub host_id: Uuid,
+    pub host_arch: String,
+    pub generation_id: String,
+}
+
+/// One narrowly scoped Core read path. The caller must hold Core's current
+/// admission/release world stable through this synchronous operation and
+/// supply a source-owned HostProjection. No general IPC or mutation primitive.
+pub struct InventoryReadGate {
+    decision: InventoryReadDecision,
+    terminal: bool,
+}
+
+fn metadata(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control)
+}
+
+impl InventoryReadGate {
+    pub fn from_core_decision(d: InventoryReadDecision) -> Result<Self, PeerError> {
+        let now = boottime_ns()?;
+        if !d.binding.valid_shape()
+            || d.decision_id.is_nil()
+            || d.descriptor_version != "1"
+            || !d.ordinary_host_summary
+            || [
+                &d.bundle_generation,
+                &d.policy_revision,
+                &d.classification_revision,
+            ]
+            .iter()
+            .any(|v| !metadata(v))
+            || d.valid_until_boottime_ns <= now
+            || d.valid_until_boottime_ns - now > MAX_LEASE_NS
+        {
+            return Err(PeerError::DisclosureUnavailable);
+        }
+        Ok(Self {
+            decision: d,
+            terminal: false,
+        })
+    }
+    /// The input is a consumed kernel-authenticated request. Exact current
+    /// Core policy, session, classification and CAB must still match; scope
+    /// is fixed, not selected by a client. The result is a field allowlist.
+    pub fn release(
+        &mut self,
+        peer: &mut AdmittedPeer,
+        request: KernelRequest,
+        current: &InventoryReadDecision,
+        login: LoginState,
+        session: ControlSessionState,
+        cab: ControlBundleState,
+        source: &HostProjection,
+    ) -> Result<ScopedInventorySummary, PeerError> {
+        if self.terminal {
+            return Err(PeerError::DisclosureUnavailable);
+        }
+        let now = match boottime_ns() {
+            Ok(v) => v,
+            Err(e) => {
+                self.terminal = true;
+                return Err(e);
+            }
+        };
+        if &self.decision != current
+            || now >= self.decision.valid_until_boottime_ns
+            || cab != ControlBundleState::Active
+            || login != LoginState::ActiveUnlocked
+            || session != ControlSessionState::Active
+        {
+            self.terminal = true;
+            return Err(PeerError::DisclosureUnavailable);
+        }
+        if peer.check(request, &current.binding, login, session, cab)?
+            != ReadOperation::InventorySummary
+        {
+            return Err(PeerError::DisclosureUnavailable);
+        }
+        if source.interface != CAPABILITY_INTERFACE
+            || source.interface_version != CAPABILITY_INTERFACE_VERSION
+            || source.host.host_id != current.binding.host_id
+            || source.host.generation_id != current.binding.generation_id
+            || !metadata(&source.host.host_arch)
+        {
+            self.terminal = true;
+            return Err(PeerError::DisclosureUnavailable);
+        }
+        let summary = ScopedInventorySummary {
+            host_id: source.host.host_id,
+            host_arch: source.host.host_arch.clone(),
+            generation_id: source.host.generation_id.clone(),
+        };
+        // Final local lease/liveness check. Real Core must additionally keep
+        // issuer/policy/registry state coherent until protected bytes leave it.
+        if boottime_ns()? >= self.decision.valid_until_boottime_ns || !peer.alive()? {
+            self.terminal = true;
+            return Err(PeerError::DisclosureUnavailable);
+        }
+        Ok(summary)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,8 +508,9 @@ mod tests {
             return;
         };
         let sender = UnixDatagram::unbound().unwrap();
-        sender.send_to(FRAME, &path).unwrap();
-        sender.send_to(FRAME, &path).unwrap();
+        for _ in 0..4 {
+            sender.send_to(FRAME, &path).unwrap();
+        }
         let _ = std::io::stdin().read(&mut [0u8; 1]);
     }
 
@@ -444,6 +570,56 @@ mod tests {
             check(&mut peer, legitimate),
             Ok(ReadOperation::InventorySummary)
         );
+        let decision = InventoryReadDecision {
+            binding: b.clone(),
+            descriptor_version: "1".into(),
+            bundle_generation: "fixture-cab".into(),
+            policy_revision: "policy".into(),
+            classification_revision: "ordinary".into(),
+            decision_id: Uuid::now_v7(),
+            ordinary_host_summary: true,
+            valid_until_boottime_ns: boottime_ns().unwrap() + 5_000_000_000,
+        };
+        let mut gate = InventoryReadGate::from_core_decision(decision.clone()).unwrap();
+        let source = HostProjection {
+            interface: CAPABILITY_INTERFACE.into(),
+            interface_version: CAPABILITY_INTERFACE_VERSION.into(),
+            host: prime_contracts::HostProjectionBody {
+                host_id: b.host_id,
+                host_arch: "x86_64".into(),
+                generation_id: b.generation_id.clone(),
+                hardware_graph_revision: 123,
+            },
+        };
+        let r = gate
+            .release(
+                &mut peer,
+                receiver.receive().unwrap(),
+                &decision,
+                LoginState::ActiveUnlocked,
+                ControlSessionState::Active,
+                ControlBundleState::Active,
+                &source,
+            )
+            .unwrap();
+        let json = serde_json::to_value(r).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 3);
+        assert!(json.get("hardware_graph_revision").is_none());
+        let mut changed = decision.clone();
+        changed.classification_revision = "revoked".into();
+        assert_eq!(
+            gate.release(
+                &mut peer,
+                receiver.receive().unwrap(),
+                &changed,
+                LoginState::ActiveUnlocked,
+                ControlSessionState::Active,
+                ControlBundleState::Active,
+                &source
+            ),
+            Err(PeerError::DisclosureUnavailable)
+        );
+        assert!(gate.terminal);
         let queued = receiver.receive().unwrap();
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
