@@ -465,7 +465,12 @@ impl InventoryReadGate {
         };
         // Final local lease/liveness check. Real Core must additionally keep
         // issuer/policy/registry state coherent until protected bytes leave it.
-        if boottime_ns()? >= self.decision.valid_until_boottime_ns || !peer.alive()? {
+        let final_tick = boottime_ns()?;
+        if final_tick < now
+            || final_tick >= self.decision.valid_until_boottime_ns
+            || final_tick >= peer.expiry
+            || !peer.alive()?
+        {
             self.terminal = true;
             return Err(PeerError::DisclosureUnavailable);
         }
