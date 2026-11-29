@@ -1,0 +1,7 @@
+# Prime transition closure and commit-fence candidate
+
+Source: Manager ROADMAP §§30, 35–39, recovered PM-CLOSE-005–008, PM-WORLD-004–006, PM-COMMIT-GUARD-001, PM-COMMIT-001, PM-QUIESCE-ADMIT-001–002. Not frozen or live.
+
+Closure metadata binds exact operation/scope, authority/epoch, enumeration method, universe, grade, witness and qualification/lease. Exact metadata comparison is eligibility for independent verification, not self-issued EXACT. Quiescence carries both current blocker closure and future admission universe, per-source admission fence and unresolved sources; no function promotes these fields to SAFE. Decision-world inputs have distinct coherence and validity horizons; historical-only facts cannot satisfy the candidate structural check. The one-use in-memory commit guard binds executor/action/world/unit/boundary/clock; mismatch or expiry is terminal. Commit topology and ordered dependencies are explicit; parallel independence requires qualification and cannot infer disjointness from digests. A shape-valid plan is not permission or atomicity proof.
+
+Open: qualified collection universe and witness verification, certificate lifecycle and revocation, actual new-admission fencing across Exec/services/automation/Providers, transition mutual exclusion/recovery, complete obligation resolution and common validity window, durable single-use effect guard atomic with actual commit, Provider trust and durable reconciliation, capacity reservation and rollback-protected evidence. No Host transition or effect executor is implemented.

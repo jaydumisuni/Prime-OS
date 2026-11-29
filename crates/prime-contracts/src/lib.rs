@@ -9,6 +9,7 @@ pub mod projection;
 pub mod resource_observation;
 pub mod storage;
 pub mod system;
+pub mod transition_fence;
 pub mod workload_observation;
 
 pub use action_evidence::*;
@@ -22,6 +23,7 @@ pub use projection::*;
 pub use resource_observation::*;
 pub use storage::*;
 pub use system::*;
+pub use transition_fence::*;
 pub use workload_observation::*;
 
 use serde::{Deserialize, Serialize};
