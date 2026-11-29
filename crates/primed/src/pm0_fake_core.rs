@@ -15,6 +15,8 @@ struct FakeCore {
     session: ControlSessionState,
     bundle: ControlBundleState,
     producer: FixtureProjection,
+    attached: bool,
+    context_active: bool,
 }
 struct FakeBroker {
     disclosure: DisclosureFence,
@@ -40,7 +42,10 @@ fn same_context(d: &DisclosureBinding, p: &ProjectionBinding) -> bool {
 }
 
 impl FakeBroker {
-    fn attach(core: &FakeCore, now: u64, expiry: u64) -> Option<Self> {
+    fn attach(core: &mut FakeCore, now: u64, expiry: u64) -> Option<Self> {
+        if core.attached || !core.context_active {
+            return None;
+        }
         let cursor = core.producer.snapshot().ok()?;
         if !same_context(&core.disclosure, &cursor.binding) {
             return None;
@@ -56,6 +61,7 @@ impl FakeBroker {
             now,
             expiry,
         )?;
+        core.attached = true;
         Some(Self {
             disclosure,
             receiver,
@@ -82,10 +88,11 @@ impl FakeBroker {
         if self.terminal {
             return self.view();
         }
-        if self
-            .disclosure
-            .check(&core.disclosure, core.login, core.session, core.bundle, now)
-            .is_err()
+        if !core.context_active
+            || self
+                .disclosure
+                .check(&core.disclosure, core.login, core.session, core.bundle, now)
+                .is_err()
             || self.receiver.check_lease(now) != ProjectionOutcome::Apply
             || !same_context(&core.disclosure, &self.cursor.binding)
         {
@@ -170,6 +177,8 @@ mod tests {
             session: ControlSessionState::Active,
             bundle: ControlBundleState::Active,
             producer: FixtureProjection::new(f.binding, 4, 2).unwrap(),
+            attached: false,
+            context_active: true,
         }
     }
     fn upsert(c: &mut FakeCore, id: &str) {
@@ -183,7 +192,7 @@ mod tests {
     fn integrated_snapshot_and_replay_only_expose_presentation() {
         let mut c = core();
         upsert(&mut c, "a");
-        let mut b = FakeBroker::attach(&c, 1, 20).unwrap();
+        let mut b = FakeBroker::attach(&mut c, 1, 20).unwrap();
         assert_eq!(b.view().object_ids, vec!["a"]);
         upsert(&mut c, "b");
         c.producer
@@ -203,8 +212,9 @@ mod tests {
     fn lock_revocation_and_reconnect_purge_and_never_resurrect() {
         let mut c = core();
         upsert(&mut c, "a");
-        let mut b = FakeBroker::attach(&c, 1, 20).unwrap();
+        let mut b = FakeBroker::attach(&mut c, 1, 20).unwrap();
         c.login = LoginState::Locked;
+        c.context_active = false;
         assert_eq!(
             b.refresh(&c, 2),
             SafePresentation {
@@ -214,7 +224,10 @@ mod tests {
         );
         c.login = LoginState::ActiveUnlocked;
         assert!(!b.refresh(&c, 3).available);
-        let mut b = FakeBroker::attach(&c, 3, 20).unwrap();
+        assert!(FakeBroker::attach(&mut c, 3, 20).is_none());
+        // A new isolated fixture stands for separately admitted context, not unlock.
+        let mut c = core();
+        let mut b = FakeBroker::attach(&mut c, 3, 20).unwrap();
         c.disclosure.session.transport_incarnation = Uuid::from_u128(99);
         assert!(!b.refresh(&c, 4).available);
     }
@@ -222,7 +235,7 @@ mod tests {
     fn replay_gap_expiry_and_mixed_host_purge() {
         let mut c = core();
         upsert(&mut c, "a");
-        let mut b = FakeBroker::attach(&c, 1, 20).unwrap();
+        let mut b = FakeBroker::attach(&mut c, 1, 20).unwrap();
         for _ in 0..3 {
             c.producer.emit(ProjectionOperation::Heartbeat).unwrap();
         }
@@ -233,10 +246,13 @@ mod tests {
                 object_ids: vec![]
             }
         );
-        let mut b = FakeBroker::attach(&c, 2, 3).unwrap();
+        assert!(FakeBroker::attach(&mut c, 2, 20).is_none());
+        let mut c = core();
+        let mut b = FakeBroker::attach(&mut c, 2, 3).unwrap();
         assert!(!b.refresh(&c, 3).available);
+        let mut c = core();
         c.disclosure.session.host_id = Uuid::from_u128(99);
-        assert!(FakeBroker::attach(&c, 4, 20).is_none());
+        assert!(FakeBroker::attach(&mut c, 4, 20).is_none());
     }
     #[test]
     fn bounded_wire_mutation_corpus_never_panics_or_accepts_invalid_shape() {
