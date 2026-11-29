@@ -11,6 +11,8 @@ mod pm0_journal_fixture;
 #[cfg(target_os = "linux")]
 pub mod pm0_peer_binding;
 pub mod pm0_native_supervisor;
+#[cfg(target_os = "linux")]
+pub mod pm0_approval_registry;
 pub mod policy;
 pub mod power;
 pub mod registry;
