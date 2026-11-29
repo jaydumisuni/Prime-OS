@@ -557,6 +557,119 @@ mod tests {
             Err(SupervisionError::ReconcileFirst)
         );
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn durable_launch_registry_reads_only_its_own_native_activation() {
+        use crate::pm0_native_readback::{ManagerScope, ReadbackError};
+        if std::env::var("PRIME_PM0_SYSTEMD_PROOF").as_deref() != Ok("1") {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("registry");
+        let mut r = NativeSupervisionRegistry::create(&root).unwrap();
+        let mut a = admission();
+        let id = a.workload.launch_id;
+        a.unit_name = format!("prime-app-pm0-registry-{}.service", id.simple());
+        let unit = a.unit_name.clone();
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = Command::new("/usr/bin/systemctl")
+                    .args(["--user", "stop", "--", &self.0])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        let _cleanup = Cleanup(unit.clone());
+        r.begin_with(a, || {
+            assert_eq!(
+                read_record(&root.join(id.to_string()).join("01.json"))
+                    .unwrap()
+                    .state,
+                SupervisorState::Admitted
+            );
+            Command::new("/usr/bin/systemd-run")
+                .args([
+                    "--user",
+                    "--quiet",
+                    "--collect",
+                    "--service-type=exec",
+                    &format!("--unit={unit}"),
+                    "/usr/bin/sleep",
+                    "30",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match r.poll(id).unwrap() {
+                SupervisorState::HelperPending => {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                SupervisorState::HelperExited { code: Some(0) } => break,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        // This independent manager read is a test fixture for the invocation
+        // receipt. Production needs a qualified systemd launch-job binding.
+        let out = Command::new("/usr/bin/systemctl")
+            .args([
+                "--user",
+                "show",
+                "-p",
+                "InvocationID",
+                "--value",
+                "--",
+                &unit,
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let invocation = Uuid::parse_str(std::str::from_utf8(&out.stdout).unwrap().trim()).unwrap();
+        assert!(!invocation.is_nil());
+        assert!(matches!(
+            r.observe_activation(Uuid::now_v7(), ManagerScope::User, invocation),
+            Err(ReadbackError::Unavailable)
+        ));
+        assert!(matches!(
+            r.observe_activation(id, ManagerScope::User, Uuid::now_v7()),
+            Err(ReadbackError::Changed)
+        ));
+        let live = r
+            .observe_activation(id, ManagerScope::User, invocation)
+            .unwrap();
+        assert_eq!(live.invocation(), invocation);
+        let one = live.sample_resources().unwrap();
+        let two = live.sample_resources().unwrap();
+        assert!(two.cpu_delta_usec(&one).is_some());
+        let mut recovered = NativeSupervisionRegistry::recover(&root).unwrap();
+        let new = recovered
+            .observe_activation(id, ManagerScope::User, invocation)
+            .unwrap()
+            .sample_resources()
+            .unwrap();
+        assert!(new.cpu_delta_usec(&two).is_none());
+        assert_eq!(
+            recovered.begin_with(admission(), || panic!("recovery cannot dispatch")),
+            Err(SupervisionError::ReconcileFirst)
+        );
+        assert!(Command::new("/usr/bin/systemctl")
+            .args(["--user", "stop", "--", &unit])
+            .status()
+            .unwrap()
+            .success());
+        assert!(live.sample_resources().is_err());
+        assert!(recovered
+            .observe_activation(id, ManagerScope::User, invocation)
+            .is_err());
+    }
+
     #[test]
     fn spawn_failure_and_corrupt_evidence_are_explicit() {
         let d = tempfile::tempdir().unwrap();
