@@ -162,8 +162,10 @@ pub fn resolve_obligations(
     {
         return Err(Incomplete);
     }
+    let universe_digest = digest(&("prime.obligation-universe.v1", world))?;
     for ((id, rule), evaluation) in rules.iter().zip(evaluated) {
         if *id != evaluation.rule_id
+            || evaluation.universe_digest != universe_digest
             || rule.source != evaluation.source
             || !token(&evaluation.evidence_ref)
         {
@@ -178,7 +180,6 @@ pub fn resolve_obligations(
     if evaluated.iter().any(|e| e.verdict == RuleVerdict::Unknown) {
         return Err(Unknown);
     }
-    let universe_digest = digest(&("prime.obligation-universe.v1", world))?;
     let resolution_digest = digest(&(
         "prime.obligation-resolution.v1",
         &universe_digest,
@@ -277,34 +278,34 @@ mod tests {
                 },
             })
             .collect();
+        let world = ObligationUniverse {
+            candidate_id: id(50),
+            operation: "stop".into(),
+            scope: "fixture".into(),
+            bundle_generation: "cab".into(),
+            registry_revision: "registry-1".into(),
+            expected_sources: vec![b.clone()],
+            source_registry_closure: c,
+            source_registry_qualification: q,
+            sources: vec![ObligationSource {
+                binding: b,
+                closure: sc,
+                qualification: sq,
+                rules,
+            }],
+        };
+        let ud = digest(&("prime.obligation-universe.v1", &world)).unwrap();
         let e = ["a", "b"]
             .into_iter()
             .map(|v| ObligationEvaluation {
+                universe_digest: ud.clone(),
                 rule_id: v.into(),
                 source: b.clone(),
                 verdict: RuleVerdict::Satisfied,
                 evidence_ref: "verified-fixture".into(),
             })
             .collect();
-        (
-            ObligationUniverse {
-                candidate_id: id(50),
-                operation: "stop".into(),
-                scope: "fixture".into(),
-                bundle_generation: "cab".into(),
-                registry_revision: "registry-1".into(),
-                expected_sources: vec![b.clone()],
-                source_registry_closure: c,
-                source_registry_qualification: q,
-                sources: vec![ObligationSource {
-                    binding: b,
-                    closure: sc,
-                    qualification: sq,
-                    rules,
-                }],
-            },
-            e,
-        )
+        (world, e)
     }
     #[test]
     fn exact_closed_resolution_and_stale_world() {

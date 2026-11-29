@@ -59,6 +59,8 @@ pub enum RuleVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObligationEvaluation {
+    /// Digest of the entire exact universe, including candidate and fences.
+    pub universe_digest: String,
     pub rule_id: String,
     pub source: ObligationSourceBinding,
     pub verdict: RuleVerdict,
