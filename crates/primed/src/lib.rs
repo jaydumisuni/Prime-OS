@@ -8,6 +8,8 @@ pub mod p1_health;
 mod pm0_fake_core;
 #[cfg(test)]
 mod pm0_journal_fixture;
+#[cfg(target_os = "linux")]
+pub mod pm0_peer_binding;
 pub mod policy;
 pub mod power;
 pub mod registry;
