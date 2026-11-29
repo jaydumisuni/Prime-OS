@@ -7,6 +7,7 @@ pub mod policy;
 pub mod projection;
 pub mod storage;
 pub mod system;
+pub mod workload_observation;
 
 pub use application::*;
 pub use control_session::*;
@@ -17,6 +18,7 @@ pub use policy::*;
 pub use projection::*;
 pub use storage::*;
 pub use system::*;
+pub use workload_observation::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
