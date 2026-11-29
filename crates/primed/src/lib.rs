@@ -13,6 +13,8 @@ pub mod pm0_peer_binding;
 pub mod pm0_native_supervisor;
 #[cfg(target_os = "linux")]
 pub mod pm0_approval_registry;
+#[cfg(all(target_os = "linux", target_endian = "little", any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub mod pm0_renderer_fence;
 pub mod policy;
 pub mod power;
 pub mod registry;
