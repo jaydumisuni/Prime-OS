@@ -1,3 +1,4 @@
+pub mod action_evidence;
 pub mod application;
 pub mod control_session;
 pub mod exec;
@@ -9,6 +10,7 @@ pub mod storage;
 pub mod system;
 pub mod workload_observation;
 
+pub use action_evidence::*;
 pub use application::*;
 pub use control_session::*;
 pub use exec::*;

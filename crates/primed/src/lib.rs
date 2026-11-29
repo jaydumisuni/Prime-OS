@@ -4,6 +4,8 @@ pub mod hardware;
 pub mod identity;
 pub mod launcher;
 pub mod p1_health;
+#[cfg(test)]
+mod pm0_journal_fixture;
 pub mod policy;
 pub mod power;
 pub mod registry;
