@@ -10,8 +10,13 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::process::Child;
 use std::time::Duration;
+use uuid::Uuid;
 
 const MAX_REQUEST: usize = 4096;
+// Linux UAPI bits/socket.h SCM_PIDFD and linux/magic.h PID_FS_MAGIC.
+// Require pidfs identity; never compare anonymous-inode pidfds.
+const SCM_PIDFD: libc::c_int = 0x04;
+const PID_FS_MAGIC: libc::c_long = 0x50494446;
 const MAX_LEASE_NS: u64 = 30_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,11 +42,15 @@ struct ReadRequest {
 
 pub struct KernelRequest {
     sender: libc::ucred,
+    sender_pidfd: OwnedFd,
+    channel: Uuid,
     operation: ReadOperation,
 }
 
 pub struct CredentialReceiver {
     socket: UnixDatagram,
+    incarnation: Uuid,
+    claimed: bool,
 }
 
 impl CredentialReceiver {
@@ -50,19 +59,29 @@ impl CredentialReceiver {
     pub fn new(socket: UnixDatagram) -> Result<Self, PeerError> {
         let enabled: libc::c_int = 1;
         // SAFETY: live socket and initialized int with exact option size.
-        let result = unsafe {
-            libc::setsockopt(
-                socket.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PASSCRED,
-                (&enabled as *const libc::c_int).cast(),
-                size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-        if result != 0 {
-            return Err(PeerError::KernelUnavailable);
+        for option in [libc::SO_PASSCRED, libc::SO_PASSPIDFD] {
+            let result = unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    (&enabled as *const libc::c_int).cast(),
+                    size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            if result != 0 {
+                return Err(PeerError::KernelUnavailable);
+            }
         }
-        Ok(Self { socket })
+        Ok(Self {
+            socket,
+            incarnation: Uuid::now_v7(),
+            claimed: false,
+        })
+    }
+
+    pub fn incarnation(&self) -> Uuid {
+        self.incarnation
     }
 
     pub fn set_read_timeout(&self, timeout: Duration) -> io::Result<()> {
@@ -90,6 +109,7 @@ impl CredentialReceiver {
             return Err(PeerError::Io);
         }
         let mut sender = None;
+        let mut sender_pidfd = None;
         let mut invalid = msg.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0
             || n == 0
             || n as usize > bytes.len();
@@ -117,6 +137,21 @@ impl CredentialReceiver {
                     sender = Some(std::ptr::read_unaligned(
                         libc::CMSG_DATA(c).cast::<libc::ucred>(),
                     ));
+                } else if h.cmsg_level == libc::SOL_SOCKET
+                    && h.cmsg_type == SCM_PIDFD
+                    && len == size_of::<libc::c_int>()
+                {
+                    let fd = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<libc::c_int>());
+                    if fd < 0 {
+                        invalid = true;
+                    } else {
+                        let received = OwnedFd::from_raw_fd(fd);
+                        if sender_pidfd.is_some() {
+                            invalid = true;
+                        } else {
+                            sender_pidfd = Some(received);
+                        }
+                    }
                 } else {
                     invalid = true;
                     if h.cmsg_level == libc::SOL_SOCKET && h.cmsg_type == libc::SCM_RIGHTS {
@@ -137,10 +172,13 @@ impl CredentialReceiver {
             return Err(PeerError::InvalidFrame);
         }
         let sender = sender.ok_or(PeerError::InvalidFrame)?;
+        let sender_pidfd = sender_pidfd.ok_or(PeerError::InvalidFrame)?;
         let request: ReadRequest =
             serde_json::from_slice(&bytes[..n as usize]).map_err(|_| PeerError::InvalidFrame)?;
         Ok(KernelRequest {
             sender,
+            sender_pidfd,
+            channel: self.incarnation,
             operation: request.operation,
         })
     }
@@ -162,6 +200,21 @@ fn boottime_ns() -> Result<u64, PeerError> {
         .ok_or(PeerError::KernelUnavailable)
 }
 
+// pidfs assigns a unique inode to a pinned process identity. The two
+// descriptors remain open through comparison; no numeric PID reuse alias.
+fn pidfs_identity(fd: &OwnedFd) -> Result<(libc::dev_t, libc::ino_t), PeerError> {
+    // SAFETY: live owned descriptor and initialized writable stat structs.
+    let mut fs: libc::statfs = unsafe { zeroed() };
+    let mut st: libc::stat = unsafe { zeroed() };
+    if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut fs) } != 0
+        || fs.f_type != PID_FS_MAGIC
+        || unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0
+    {
+        return Err(PeerError::KernelUnavailable);
+    }
+    Ok((st.st_dev, st.st_ino))
+}
+
 pub struct AdmittedPeer {
     binding: ControlSessionBinding,
     pid: libc::pid_t,
@@ -180,13 +233,16 @@ impl AdmittedPeer {
     /// this primitive does not infer any of those from a PID or UID.
     pub fn pin_launcher_child(
         child: &mut Child,
+        receiver: &mut CredentialReceiver,
         binding: ControlSessionBinding,
         uid: libc::uid_t,
         gid: libc::gid_t,
         lease: Duration,
     ) -> Result<Self, PeerError> {
         let lease = u64::try_from(lease.as_nanos()).map_err(|_| PeerError::InvalidAdmission)?;
-        if uid == 0
+        if receiver.claimed
+            || binding.transport_incarnation != receiver.incarnation
+            || uid == 0
             || gid == 0
             || !binding.valid_shape()
             || lease == 0
@@ -203,6 +259,7 @@ impl AdmittedPeer {
             return Err(PeerError::KernelUnavailable);
         }
         let pidfd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+        pidfs_identity(&pidfd)?;
         let now = boottime_ns()?;
         let expiry = now.checked_add(lease).ok_or(PeerError::InvalidAdmission)?;
         let peer = Self {
@@ -218,6 +275,7 @@ impl AdmittedPeer {
         if !peer.alive()? {
             return Err(PeerError::Inactive);
         }
+        receiver.claimed = true;
         Ok(peer)
     }
 
@@ -243,7 +301,7 @@ impl AdmittedPeer {
     /// release decision. A request cannot supply its own current binding.
     pub fn check(
         &mut self,
-        request: &KernelRequest,
+        request: KernelRequest,
         current: &ControlSessionBinding,
         login: LoginState,
         session: ControlSessionState,
@@ -278,7 +336,9 @@ impl AdmittedPeer {
             return Err(PeerError::Inactive);
         }
         self.last_tick = now;
-        if request.sender.pid != self.pid
+        if request.channel != self.binding.transport_incarnation
+            || pidfs_identity(&request.sender_pidfd)? != pidfs_identity(&self.pidfd)?
+            || request.sender.pid != self.pid
             || request.sender.uid != self.uid
             || request.sender.gid != self.gid
         {
@@ -322,10 +382,9 @@ mod tests {
         let Some(path) = std::env::var_os("PRIME_PM0_PEER_TEST_SOCKET") else {
             return;
         };
-        UnixDatagram::unbound()
-            .unwrap()
-            .send_to(FRAME, path)
-            .unwrap();
+        let sender = UnixDatagram::unbound().unwrap();
+        sender.send_to(FRAME, &path).unwrap();
+        sender.send_to(FRAME, &path).unwrap();
         let _ = std::io::stdin().read(&mut [0u8; 1]);
     }
 
@@ -339,7 +398,7 @@ mod tests {
         assert_ne!(gid, 0);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("peer.sock");
-        let receiver = CredentialReceiver::new(UnixDatagram::bind(&path).unwrap()).unwrap();
+        let mut receiver = CredentialReceiver::new(UnixDatagram::bind(&path).unwrap()).unwrap();
         receiver.set_read_timeout(Duration::from_secs(5)).unwrap();
         // Queue a real packet from the test parent: same UID/GID, wrong PID.
         UnixDatagram::unbound()
@@ -358,16 +417,18 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let b = binding();
+        let mut b = binding();
+        b.transport_incarnation = receiver.incarnation();
         let mut peer = AdmittedPeer::pin_launcher_child(
             &mut child,
+            &mut receiver,
             b.clone(),
             uid,
             gid,
             Duration::from_secs(15),
         )
         .unwrap();
-        let check = |peer: &mut AdmittedPeer, r: &KernelRequest| {
+        let check = |peer: &mut AdmittedPeer, r: KernelRequest| {
             peer.check(
                 r,
                 &b,
@@ -377,16 +438,17 @@ mod tests {
             )
         };
         let attacker = receiver.receive().unwrap();
-        assert_eq!(check(&mut peer, &attacker), Err(PeerError::WrongSender));
+        assert_eq!(check(&mut peer, attacker), Err(PeerError::WrongSender));
         let legitimate = receiver.receive().unwrap();
         assert_eq!(
-            check(&mut peer, &legitimate),
+            check(&mut peer, legitimate),
             Ok(ReadOperation::InventorySummary)
         );
+        let queued = receiver.receive().unwrap();
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
-        assert_eq!(check(&mut peer, &legitimate), Err(PeerError::Inactive));
-        assert_eq!(check(&mut peer, &legitimate), Err(PeerError::Inactive));
+        assert_eq!(check(&mut peer, queued), Err(PeerError::Inactive));
+        assert!(peer.terminal);
     }
 
     #[test]
