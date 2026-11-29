@@ -42,10 +42,18 @@ fn jump(k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     }
 }
 
-fn pipe(fd: libc::c_int) -> bool {
-    // SAFETY: fstat writes to a valid stat structure.
+fn pipe_identity(fd: libc::c_int, direction: libc::c_int) -> Option<(libc::dev_t, libc::ino_t)> {
+    // SAFETY: live descriptor and writable initialized stat structure.
     let mut st: libc::stat = unsafe { zeroed() };
-    (unsafe { libc::fstat(fd, &mut st) }) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFIFO
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0
+        || flags & libc::O_ACCMODE != direction
+        || unsafe { libc::fstat(fd, &mut st) } != 0
+        || st.st_mode & libc::S_IFMT != libc::S_IFIFO
+    {
+        return None;
+    }
+    Some((st.st_dev, st.st_ino))
 }
 
 /// Permanently confines the calling dedicated worker to read(0), write(1),
@@ -55,7 +63,9 @@ fn pipe(fd: libc::c_int) -> bool {
 /// before the fence. The caller must use raw allowed syscalls after success.
 /// A failure is terminal for the worker: never run renderer code unfenced.
 pub fn confine_pipe_worker() -> Result<(), RendererFenceError> {
-    if !pipe(0) || !pipe(1) {
+    let input = pipe_identity(0, libc::O_RDONLY);
+    let output = pipe_identity(1, libc::O_WRONLY);
+    if input.is_none() || output.is_none() || input == output {
         return Err(RendererFenceError::NotPipe);
     }
     // SAFETY: close_range affects only the disposable child descriptor
@@ -118,7 +128,7 @@ pub fn confine_pipe_worker() -> Result<(), RendererFenceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Command, Stdio};
 
     #[test]
@@ -132,27 +142,44 @@ mod tests {
             unsafe { libc::_exit(91) };
         }
         unsafe {
+            let ready = b"PM0_FENCE_READY\n";
+            if libc::syscall(libc::SYS_write, 1, ready.as_ptr(), ready.len())
+                != ready.len() as libc::c_long
+            {
+                libc::_exit(94);
+            }
+            let denied =
+                |result: libc::c_long| result == -1 && *libc::__errno_location() == libc::EPERM;
             let mut in_byte = 0u8;
             let read_ok = libc::syscall(libc::SYS_read, 0, &mut in_byte as *mut u8, 1usize) == 1
                 && in_byte == b'Q';
-            let denied_socket =
-                libc::syscall(libc::SYS_socket, libc::AF_UNIX, libc::SOCK_STREAM, 0) == -1;
-            let denied_connect = libc::syscall(
+            let denied_socket = denied(libc::syscall(
+                libc::SYS_socket,
+                libc::AF_UNIX,
+                libc::SOCK_STREAM,
+                0,
+            ));
+            let denied_connect = denied(libc::syscall(
                 libc::SYS_connect,
                 -1i32,
                 std::ptr::null::<libc::sockaddr>(),
                 0u32,
-            ) == -1;
-            let denied_proc = libc::syscall(
+            ));
+            let denied_proc = denied(libc::syscall(
                 libc::SYS_openat,
                 libc::AT_FDCWD,
                 c"/proc/self/status".as_ptr(),
                 libc::O_RDONLY,
                 0,
-            ) == -1;
-            let denied_other_fd = libc::syscall(libc::SYS_write, 2, b"X".as_ptr(), 1usize) == -1;
-            let denied_ptrace =
-                libc::syscall(libc::SYS_ptrace, libc::PTRACE_TRACEME, 0, 0, 0) == -1;
+            ));
+            let denied_other_fd = denied(libc::syscall(libc::SYS_write, 2, b"X".as_ptr(), 1usize));
+            let denied_ptrace = denied(libc::syscall(
+                libc::SYS_ptrace,
+                libc::PTRACE_TRACEME,
+                0,
+                0,
+                0,
+            ));
             if !(read_ok
                 && denied_socket
                 && denied_connect
@@ -186,14 +213,36 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(b"Q").unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
         let mut output = String::new();
-        child
-            .stdout
-            .take()
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                reader.read_line(&mut line).unwrap(),
+                0,
+                "worker never became ready: {output}"
+            );
+            output.push_str(&line);
+            if line.contains("PM0_FENCE_READY") {
+                break;
+            }
+        }
+        // Actual post-fence descriptor inventory, while the child is held
+        // on the allowed bridge read. No privileged inherited descriptors.
+        let mut descriptors = std::fs::read_dir(format!("/proc/{}/fd", child.id()))
             .unwrap()
-            .read_to_string(&mut output)
-            .unwrap();
+            .map(|e| {
+                e.unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .parse::<u32>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        descriptors.sort_unstable();
+        assert_eq!(descriptors, vec![0, 1]);
+        child.stdin.take().unwrap().write_all(b"Q").unwrap();
+        reader.read_to_string(&mut output).unwrap();
         let status = child.wait().unwrap();
         assert!(status.success(), "{status:?}: {output}");
         assert!(output.contains("PM0_PIPE_ONLY_FENCE_PASS"));
