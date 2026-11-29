@@ -11,6 +11,7 @@ mod pm0_journal_fixture;
 #[cfg(target_os = "linux")]
 pub mod pm0_peer_binding;
 pub mod pm0_native_supervisor;
+pub mod pm0_obligation_resolver;
 #[cfg(target_os = "linux")]
 pub mod pm0_native_readback;
 #[cfg(target_os = "linux")]
