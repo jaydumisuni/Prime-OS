@@ -3,10 +3,11 @@
 //! workload membership, isolation and principal/session mapping. This module
 //! pins process lifetime and checks kernel credentials on each message.
 use prime_contracts::{
-    select_disclosure, AssuranceKind, ClassificationFloor, ControlBundleState,
-    ControlSessionBinding, ControlSessionState, DisclosureDescriptor, DisclosureKey,
-    DisclosureKind, DisclosurePresentation, HostProjection, LoginState, ObservationCost,
-    PermissionFamily, CAPABILITY_INTERFACE, CAPABILITY_INTERFACE_VERSION,
+    select_disclosure, AssuranceKind, ClassificationFloor, ClosureGrade, ControlBundleState,
+    ControlSessionBinding, ControlSessionState, DisclosureAudit, DisclosureDescriptor,
+    DisclosureKey, DisclosureKind, DisclosurePresentation, ExistencePolicy, HostProjection,
+    LoginState, ObservationCost, PermissionFamily, CAPABILITY_INTERFACE,
+    CAPABILITY_INTERFACE_VERSION,
 };
 use serde::Deserialize;
 use std::io;
@@ -419,6 +420,9 @@ fn host_summary_descriptor_matches(
         && selected.assurance == AssuranceKind::AuthenticatedSession
         && selected.classification == ClassificationFloor::Ordinary
         && selected.cost == ObservationCost::Passive
+        && selected.required_closure == ClosureGrade::Partial
+        && selected.audit == DisclosureAudit::Ordinary
+        && selected.existence == ExistencePolicy::RevealWithinAuthorizedScope
         && selected.presentation == DisclosurePresentation::ScopedView
         && selected.allowed_fields == ["generation_id", "host_arch", "host_id"]
         && !selected.externalization_allowed
@@ -473,6 +477,7 @@ impl InventoryReadGate {
         session: ControlSessionState,
         cab: ControlBundleState,
         source: &HostProjection,
+        source_observed_boottime_ns: u64,
     ) -> Result<ScopedInventorySummary, PeerError> {
         if self.terminal {
             return Err(PeerError::DisclosureUnavailable);
@@ -509,7 +514,10 @@ impl InventoryReadGate {
             return Err(PeerError::DisclosureUnavailable);
         }
         self.requests += 1;
-        if source.interface != CAPABILITY_INTERFACE
+        if now
+            .checked_sub(source_observed_boottime_ns)
+            .is_none_or(|age| age > u64::from(limits.max_observation_age_ms) * 1_000_000)
+            || source.interface != CAPABILITY_INTERFACE
             || source.interface_version != CAPABILITY_INTERFACE_VERSION
             || source.host.host_id != current.binding.host_id
             || source.host.generation_id != current.binding.generation_id
@@ -536,6 +544,9 @@ impl InventoryReadGate {
         if final_tick < now
             || final_tick >= self.decision.valid_until_boottime_ns
             || final_tick >= peer.expiry
+            || final_tick
+                .checked_sub(source_observed_boottime_ns)
+                .is_none_or(|age| age > u64::from(limits.max_observation_age_ms) * 1_000_000)
             || !peer.alive()?
         {
             self.terminal = true;
@@ -642,7 +653,7 @@ mod tests {
             check(&mut peer, legitimate),
             Ok(ReadOperation::InventorySummary)
         );
-        use prime_contracts::{ClosureGrade, DisclosureAudit, DisclosureLimits, ExistencePolicy};
+        use prime_contracts::DisclosureLimits;
         let descriptor = DisclosureDescriptor {
             descriptor_id: Uuid::now_v7(),
             version: "1".into(),
@@ -726,6 +737,7 @@ mod tests {
                 ControlSessionState::Active,
                 ControlBundleState::Active,
                 &source,
+                boottime_ns().unwrap(),
             )
             .unwrap();
         let json = serde_json::to_value(r).unwrap();
@@ -742,7 +754,8 @@ mod tests {
                 LoginState::ActiveUnlocked,
                 ControlSessionState::Active,
                 ControlBundleState::Active,
-                &source
+                &source,
+                boottime_ns().unwrap(),
             ),
             Err(PeerError::DisclosureUnavailable)
         );
