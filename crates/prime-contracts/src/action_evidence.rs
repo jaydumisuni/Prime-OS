@@ -54,6 +54,8 @@ pub struct ActionAdmissionBinding {
     pub bundle_generation: String,
     pub request_digest: String,
     pub target_digest: String,
+    pub preflight_digest: String,
+    pub consent_semantic_digest: String,
     pub world_fence_digest: String,
     pub obligation_digest: String,
     pub obligation_resolution_ref: String,
@@ -90,6 +92,8 @@ impl ActionAdmissionBinding {
             && [
                 &self.request_digest,
                 &self.target_digest,
+                &self.preflight_digest,
+                &self.consent_semantic_digest,
                 &self.world_fence_digest,
                 &self.obligation_digest,
             ]

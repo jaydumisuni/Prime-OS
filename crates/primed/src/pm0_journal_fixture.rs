@@ -358,6 +358,8 @@ mod tests {
             bundle_generation: "cab".into(),
             request_digest: "a".repeat(64),
             target_digest: "b".repeat(64),
+            preflight_digest: "e".repeat(64),
+            consent_semantic_digest: "f".repeat(64),
             world_fence_digest: "c".repeat(64),
             obligation_digest: "d".repeat(64),
             obligation_resolution_ref: "oblig".into(),

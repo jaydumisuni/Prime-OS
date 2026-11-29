@@ -288,7 +288,7 @@ mod tests {
             source_registry_closure: c,
             source_registry_qualification: q,
             sources: vec![ObligationSource {
-                binding: b,
+                binding: b.clone(),
                 closure: sc,
                 qualification: sq,
                 rules,
@@ -307,6 +307,204 @@ mod tests {
             .collect();
         (world, e)
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compose_approval_closed_obligations_and_durable_journal() {
+        use crate::pm0_approval_registry::ApprovalRegistry;
+        use crate::pm0_journal_fixture::{FixtureJournal, JournalError, Phase};
+        use std::time::Duration;
+        let (mut w, mut evaluations) = fixture();
+        let target = "a".repeat(64);
+        w.scope = target.clone();
+        w.source_registry_closure.scope = target.clone();
+        w.source_registry_qualification.scope = target.clone();
+        for source in &mut w.sources {
+            source.closure.scope = target.clone();
+            source.qualification.scope = target.clone();
+        }
+        let ud = digest(&("prime.obligation-universe.v1", &w)).unwrap();
+        for e in &mut evaluations {
+            e.universe_digest = ud.clone();
+        }
+        let resolution = resolve_obligations(&w, &evaluations, id(99), 1).unwrap();
+        let session = ControlSessionBinding {
+            host_id: id(101),
+            lineage_id: id(102),
+            generation_id: "g".into(),
+            boot_epoch: "b".into(),
+            core_epoch: "c".into(),
+            security_epoch: "s".into(),
+            auth_epoch: "a".into(),
+            principal_id: id(103),
+            login_session_id: id(104),
+            client_instance_id: id(105),
+            workload_instance_id: id(106),
+            control_session_id: id(107),
+            control_incarnation: id(108),
+            transport_incarnation: id(109),
+            clock_domain: id(110),
+        };
+        let purpose = ApprovalPurpose {
+            candidate_id: w.candidate_id,
+            session: session.clone(),
+            permission: PermissionFamily::WorkloadControl,
+            descriptor_id: w.operation.clone(),
+            descriptor_version: "1".into(),
+            bundle_generation: w.bundle_generation.clone(),
+            target_digest: target,
+            request_digest: "b".repeat(64),
+            preflight_digest: "c".repeat(64),
+            consent_semantic_digest: "d".repeat(64),
+            policy_revision: "policy".into(),
+            security_state_version: "security".into(),
+            required_assurance: AssuranceKind::TrustedLocalUserPresence,
+            interaction_provider_id: id(111),
+            issuer_id: id(112),
+            issuer_epoch: "issuer".into(),
+        };
+        let decision = DecisionWorldFence {
+            action_id: w.candidate_id,
+            host_id: session.host_id,
+            core_epoch: session.core_epoch.clone(),
+            security_state_version: purpose.security_state_version.clone(),
+            control_session_revision: "session".into(),
+            bundle_generation: w.bundle_generation.clone(),
+            inputs: w.sources[0].rules.iter().map(|r| r.fence.clone()).collect(),
+        };
+        let mut approval = ApprovalRegistry::new();
+        let grant = approval
+            .record_verified_issuer_approval(
+                ApprovalReceipt {
+                    challenge_id: id(113),
+                    purpose: purpose.clone(),
+                    assurance: purpose.required_assurance,
+                    trusted_render_receipt_ref: "fixture-render".into(),
+                    trusted_input_receipt_ref: "fixture-input".into(),
+                    issuer_authentication_ref: "fixture-issuer".into(),
+                },
+                Duration::from_secs(10),
+            )
+            .unwrap();
+        let mut certs = vec![
+            w.source_registry_closure.certificate_id.to_string(),
+            w.sources[0].closure.certificate_id.to_string(),
+        ];
+        certs.sort();
+        let binding = ActionAdmissionBinding {
+            action_id: w.candidate_id,
+            session: session.clone(),
+            descriptor_id: purpose.descriptor_id.clone(),
+            descriptor_version: purpose.descriptor_version.clone(),
+            bundle_generation: w.bundle_generation.clone(),
+            request_digest: purpose.request_digest.clone(),
+            target_digest: purpose.target_digest.clone(),
+            preflight_digest: purpose.preflight_digest.clone(),
+            consent_semantic_digest: purpose.consent_semantic_digest.clone(),
+            world_fence_digest: digest(&("prime.decision-world-fence.v1", &decision)).unwrap(),
+            obligation_digest: resolution.universe_digest.clone(),
+            obligation_resolution_ref: resolution.resolution_digest.clone(),
+            closure_certificate_refs: certs,
+            authorization_decision_ref: grant.to_string(),
+            support_assessment_ref: "fixture-support".into(),
+            evidence_reservation_ref: "fixture-reservation".into(),
+            audit_reservation_ref: "fixture-audit".into(),
+            commit_guard_policy_ref: "fixture-guard".into(),
+            replay: ReplayClass::QueryableByActionId,
+            cutover: AuthorizationCutover::SecurityFenceUntilCommit,
+            expected_disconnect: DisconnectScope::None,
+        };
+        let mut tampered = binding.clone();
+        tampered.preflight_digest = "e".repeat(64);
+        assert_eq!(
+            check_admission_binding(
+                &tampered,
+                &purpose,
+                &w,
+                &resolution,
+                &decision,
+                &evaluations,
+                id(99),
+                1
+            ),
+            Err(ResolutionError::Stale)
+        );
+        let mut missing = decision.clone();
+        missing.inputs.pop();
+        let mut tampered = binding.clone();
+        tampered.world_fence_digest = digest(&("prime.decision-world-fence.v1", &missing)).unwrap();
+        assert_eq!(
+            check_admission_binding(
+                &tampered,
+                &purpose,
+                &w,
+                &resolution,
+                &missing,
+                &evaluations,
+                id(99),
+                1
+            ),
+            Err(ResolutionError::Incomplete)
+        );
+        check_admission_binding(
+            &binding,
+            &purpose,
+            &w,
+            &resolution,
+            &decision,
+            &evaluations,
+            id(99),
+            1,
+        )
+        .unwrap();
+        let redeemed = approval
+            .redeem(
+                grant,
+                &session,
+                &purpose,
+                &purpose,
+                LoginState::ActiveUnlocked,
+                ControlSessionState::Active,
+                ControlBundleState::Active,
+            )
+            .unwrap();
+        assert_eq!(
+            redeemed.evidence().0.to_string(),
+            binding.authorization_decision_ref
+        );
+        assert_eq!(redeemed.evidence().2, &purpose);
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("journal");
+        let mut journal = FixtureJournal::create(&root).unwrap();
+        journal
+            .append(ActionJournalEvent::Admitted {
+                binding: Box::new(binding.clone()),
+            })
+            .unwrap();
+        assert_eq!(journal.phase(binding.action_id), Some(Phase::Admitted));
+        assert_eq!(
+            journal.append(ActionJournalEvent::Admitted {
+                binding: Box::new(binding.clone())
+            }),
+            Err(JournalError::Duplicate)
+        );
+        assert!(approval
+            .redeem(
+                grant,
+                &session,
+                &purpose,
+                &purpose,
+                LoginState::ActiveUnlocked,
+                ControlSessionState::Active,
+                ControlBundleState::Active
+            )
+            .is_err());
+        let recovered = FixtureJournal::recover(&root).unwrap();
+        assert_eq!(
+            recovered.phase(binding.action_id),
+            Some(Phase::ReconciliationRequired)
+        );
+    }
+
     #[test]
     fn exact_closed_resolution_and_stale_world() {
         let (mut w, e) = fixture();
@@ -361,4 +559,70 @@ mod tests {
             Err(ResolutionError::Incomplete)
         );
     }
+}
+
+/// Necessary exact cross-contract checks before a durable admission.
+/// Consumes no approval and produces no authorization. The caller still
+/// owes trusted source qualification, reservations, issuer verification and
+/// a coherent admission boundary. Scope is a typed target digest here.
+pub fn check_admission_binding(
+    admission: &ActionAdmissionBinding,
+    purpose: &ApprovalPurpose,
+    world: &ObligationUniverse,
+    resolution: &ObligationResolutionReceipt,
+    decision: &DecisionWorldFence,
+    evaluated: &[ObligationEvaluation],
+    clock: Uuid,
+    now: u64,
+) -> Result<(), ResolutionError> {
+    use ResolutionError::*;
+    if !admission.valid_shape() || !purpose.valid_shape() || !decision.valid_shape() {
+        return Err(Invalid);
+    }
+    if admission.action_id != purpose.candidate_id
+        || admission.action_id != world.candidate_id
+        || admission.action_id != decision.action_id
+        || admission.session != purpose.session
+        || admission.session.host_id != decision.host_id
+        || admission.session.core_epoch != decision.core_epoch
+        || purpose.security_state_version != decision.security_state_version
+        || admission.descriptor_id != purpose.descriptor_id
+        || admission.descriptor_id != world.operation
+        || admission.descriptor_version != purpose.descriptor_version
+        || admission.bundle_generation != purpose.bundle_generation
+        || admission.bundle_generation != world.bundle_generation
+        || admission.bundle_generation != decision.bundle_generation
+        || admission.target_digest != purpose.target_digest
+        || admission.target_digest != world.scope
+        || admission.request_digest != purpose.request_digest
+        || admission.preflight_digest != purpose.preflight_digest
+        || admission.consent_semantic_digest != purpose.consent_semantic_digest
+        || admission.obligation_digest != resolution.universe_digest
+        || admission.obligation_resolution_ref != resolution.resolution_digest
+        || admission.world_fence_digest != digest(&("prime.decision-world-fence.v1", decision))?
+    {
+        return Err(Stale);
+    }
+    recheck_resolution(resolution, world, evaluated, clock, now)?;
+    let mut expected = world
+        .sources
+        .iter()
+        .flat_map(|s| s.rules.iter().map(|r| r.fence.clone()))
+        .collect::<Vec<_>>();
+    expected.sort_by(|a, b| a.obligation_id.cmp(&b.obligation_id));
+    if decision.inputs != expected {
+        return Err(Incomplete);
+    }
+    let mut certs = vec![world.source_registry_closure.certificate_id.to_string()];
+    certs.extend(
+        world
+            .sources
+            .iter()
+            .map(|s| s.closure.certificate_id.to_string()),
+    );
+    certs.sort();
+    if admission.closure_certificate_refs != certs {
+        return Err(Incomplete);
+    }
+    Ok(())
 }
