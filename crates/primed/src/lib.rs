@@ -10,6 +10,7 @@ mod pm0_fake_core;
 mod pm0_journal_fixture;
 #[cfg(target_os = "linux")]
 pub mod pm0_peer_binding;
+pub mod pm0_native_supervisor;
 pub mod policy;
 pub mod power;
 pub mod registry;
