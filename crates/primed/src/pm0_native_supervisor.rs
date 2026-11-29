@@ -315,6 +315,30 @@ impl NativeSupervisionRegistry {
         })
     }
 
+    /// Resolve only a previously admitted launch and exact independently
+    /// obtained invocation. No caller-supplied arbitrary unit selection.
+    /// Recovery can inspect, but never re-dispatch or assert continuity.
+    #[cfg(target_os = "linux")]
+    pub fn observe_activation(
+        &self,
+        id: Uuid,
+        scope: crate::pm0_native_readback::ManagerScope,
+        expected_invocation: Uuid,
+    ) -> Result<
+        crate::pm0_native_readback::NativeActivationReadback,
+        crate::pm0_native_readback::ReadbackError,
+    > {
+        use crate::pm0_native_readback::{NativeActivationReadback, ReadbackError};
+        if self.poisoned {
+            return Err(ReadbackError::Unavailable);
+        }
+        let e = self.entries.get(&id).ok_or(ReadbackError::Unavailable)?;
+        if e.state == SupervisorState::SpawnFailed {
+            return Err(ReadbackError::Unavailable);
+        }
+        NativeActivationReadback::capture(scope, &e.admission.unit_name, expected_invocation)
+    }
+
     /// Strict bounded replay, with no current live-workload claim. A missing
     /// final record is unresolved; no recovered entry is ever dispatched.
     pub fn recover(root: &Path) -> Result<Self, SupervisionError> {

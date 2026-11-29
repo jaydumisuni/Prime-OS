@@ -1,9 +1,10 @@
 //! Linux/systemd activation observation, never mutation authority.
 //! Trusted Core selects the bus/manager, exact unit and expected invocation
 //! from its admitted launch record. No arbitrary renderer command or path.
-use std::fs::{self, File};
+use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -276,16 +277,23 @@ fn alive(fd: &OwnedFd) -> bool {
     };
     unsafe { libc::poll(&mut p, 1, 0) == 0 }
 }
-fn cgroup_identity(path: &str) -> Result<(u64, u64), ReadbackError> {
-    use std::os::unix::fs::MetadataExt;
+fn cgroup_handle(path: &str) -> Result<File, ReadbackError> {
+    let p = Path::new("/sys/fs/cgroup").join(&path[1..]);
+    let fd = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(p)
+        .map_err(|_| ReadbackError::Unavailable)?;
     let mut f: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(c"/sys/fs/cgroup".as_ptr(), &mut f) } != 0 || f.f_type != 0x63677270 {
+    if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut f) } != 0 || f.f_type != 0x63677270 {
         return Err(ReadbackError::Unsupported);
     }
-    let p = Path::new("/sys/fs/cgroup").join(&path[1..]);
-    let m = fs::symlink_metadata(&p).map_err(|_| ReadbackError::Unavailable)?;
-    if !m.is_dir() || m.file_type().is_symlink() {
-        return Err(ReadbackError::Invalid);
+    Ok(fd)
+}
+fn cgroup_identity(fd: &File) -> Result<(u64, u64), ReadbackError> {
+    let m = fd.metadata().map_err(|_| ReadbackError::Unavailable)?;
+    if !m.is_dir() || m.nlink() == 0 {
+        return Err(ReadbackError::Changed);
     }
     Ok((m.dev(), m.ino()))
 }
@@ -298,7 +306,7 @@ pub struct NativeActivationReadback {
     observed: Activation,
     pidfd: OwnedFd,
     process_start_ticks: u64,
-    cgroup_object: (u64, u64),
+    cgroup_object: File,
 }
 impl NativeActivationReadback {
     pub fn capture(
@@ -317,12 +325,16 @@ impl NativeActivationReadback {
         if proc_cgroup(&cg)? != first.cgroup {
             return Err(ReadbackError::Changed);
         }
-        let group = cgroup_identity(&first.cgroup)?;
+        let group = cgroup_handle(&first.cgroup)?;
         if show(scope, unit)? != first || !alive(&pidfd) {
             return Err(ReadbackError::Changed);
         }
         let current = pin(first.pid)?;
-        if identity(&current)? != identity(&pidfd)? || !alive(&pidfd) {
+        if identity(&current)? != identity(&pidfd)?
+            || !alive(&pidfd)
+            || proc_cgroup(&bounded_file(&proc.join("cgroup"), 8192)?)? != first.cgroup
+            || cgroup_identity(&cgroup_handle(&first.cgroup)?)? != cgroup_identity(&group)?
+        {
             return Err(ReadbackError::Changed);
         }
         Ok(Self {
@@ -351,7 +363,7 @@ impl NativeActivationReadback {
         let now = Self::capture(self.scope, &self.observed.unit, self.observed.invocation)?;
         if now.observed != self.observed
             || now.process_start_ticks != self.process_start_ticks
-            || now.cgroup_object != self.cgroup_object
+            || cgroup_identity(&now.cgroup_object)? != cgroup_identity(&self.cgroup_object)?
             || identity(&now.pidfd)? != identity(&self.pidfd)?
             || !alive(&self.pidfd)
         {
@@ -386,6 +398,10 @@ mod tests {
     }
     #[test]
     fn real_user_activation_identity_and_exit() {
+        // Native proof is opt-in: ordinary CI may have no user service manager.
+        if std::env::var("PRIME_PM0_SYSTEMD_PROOF").as_deref() != Ok("1") {
+            return;
+        }
         // Unique disposable service, no existing workload is stopped.
         let unit = format!("prime-app-pm0-readback-{}.service", Uuid::now_v7().simple());
         struct Cleanup(String);
