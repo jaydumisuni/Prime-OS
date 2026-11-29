@@ -1,6 +1,9 @@
 //! Linux/systemd activation observation, never mutation authority.
 //! Trusted Core selects the bus/manager, exact unit and expected invocation
 //! from its admitted launch record. No arbitrary renderer command or path.
+use prime_contracts::{
+    NativeCpuQuota, NativeDeviceIo, NativeLocalCeiling, NativeResourceSample, NativeValue,
+};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -307,6 +310,7 @@ pub struct NativeActivationReadback {
     pidfd: OwnedFd,
     process_start_ticks: u64,
     cgroup_object: File,
+    incarnation: Uuid,
 }
 impl NativeActivationReadback {
     pub fn capture(
@@ -343,6 +347,7 @@ impl NativeActivationReadback {
             pidfd,
             process_start_ticks: start,
             cgroup_object: group,
+            incarnation: Uuid::now_v7(),
         })
     }
     pub fn invocation(&self) -> Uuid {
@@ -354,6 +359,38 @@ impl NativeActivationReadback {
     pub fn start_ticks(&self) -> u64 {
         self.process_start_ticks
     }
+    /// Fixed controller files below the retained cgroup descriptor. A
+    /// bounded sample, not an atomic snapshot or composed enforcement proof.
+    pub fn sample_resources(&self) -> Result<NativeResourceSample, ReadbackError> {
+        self.recheck()?;
+        let start = monotonic_ns()?;
+        let group = &self.cgroup_object;
+        let result = NativeResourceSample {
+            invocation_id: self.observed.invocation,
+            readback_incarnation: self.incarnation,
+            window_start_ns: start.to_string(),
+            window_end_ns: String::new(),
+            cpu_usage_usec: read_value(group, c"cpu.stat", parse_cpu_usage),
+            memory_bytes: read_value(group, c"memory.current", parse_counter),
+            swap_bytes: read_value(group, c"memory.swap.current", parse_counter),
+            task_count: read_value(group, c"pids.current", parse_counter),
+            cpu_local_quota: read_value(group, c"cpu.max", parse_quota),
+            memory_local_ceiling: read_value(group, c"memory.max", parse_ceiling),
+            swap_local_ceiling: read_value(group, c"memory.swap.max", parse_ceiling),
+            task_local_ceiling: read_value(group, c"pids.max", parse_ceiling),
+            device_io: read_value(group, c"io.stat", parse_io),
+        };
+        let end = monotonic_ns()?;
+        if end < start {
+            return Err(ReadbackError::Changed);
+        }
+        self.recheck()?;
+        Ok(NativeResourceSample {
+            window_end_ns: end.to_string(),
+            ..result
+        })
+    }
+
     /// Re-observe the current authority. A comparison is read-only and does
     /// not create an atomic effect fence or prove historical continuity.
     pub fn recheck(&self) -> Result<(), ReadbackError> {
@@ -371,6 +408,124 @@ impl NativeActivationReadback {
         }
         Ok(())
     }
+}
+
+fn monotonic_ns() -> Result<u64, ReadbackError> {
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) } != 0 {
+        return Err(ReadbackError::Unavailable);
+    }
+    let sec = u64::try_from(t.tv_sec).map_err(|_| ReadbackError::Invalid)?;
+    let ns = u64::try_from(t.tv_nsec).map_err(|_| ReadbackError::Invalid)?;
+    if ns >= 1_000_000_000 {
+        return Err(ReadbackError::Invalid);
+    }
+    sec.checked_mul(1_000_000_000)
+        .and_then(|s| s.checked_add(ns))
+        .ok_or(ReadbackError::Invalid)
+}
+fn read_value<T>(
+    dir: &File,
+    name: &std::ffi::CStr,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> NativeValue<T> {
+    // SAFETY: relative fixed filename, held cgroup directory, no symlink.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if fd < 0 {
+        return NativeValue::Unavailable;
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let mut raw = Vec::new();
+    if file.take(65537).read_to_end(&mut raw).is_err() {
+        return NativeValue::Unavailable;
+    }
+    if raw.len() > 65536 {
+        return NativeValue::Invalid;
+    }
+    std::str::from_utf8(&raw)
+        .ok()
+        .and_then(parse)
+        .map(NativeValue::Observed)
+        .unwrap_or(NativeValue::Invalid)
+}
+fn parse_counter(s: &str) -> Option<String> {
+    let v = s.strip_suffix('\n').unwrap_or(s);
+    decimal(v).map(|v| v.to_string())
+}
+fn parse_ceiling(s: &str) -> Option<NativeLocalCeiling> {
+    let v = s.strip_suffix('\n').unwrap_or(s);
+    if v == "max" {
+        Some(NativeLocalCeiling::NoLocalCeiling)
+    } else {
+        parse_counter(v).map(NativeLocalCeiling::Finite)
+    }
+}
+fn parse_quota(s: &str) -> Option<NativeCpuQuota> {
+    let mut words = s.split_ascii_whitespace();
+    let quota = parse_ceiling(words.next()?)?;
+    let period = decimal(words.next()?)?;
+    if period == 0
+        || words.next().is_some()
+        || matches!(&quota,NativeLocalCeiling::Finite(v) if v=="0")
+    {
+        return None;
+    }
+    Some(NativeCpuQuota {
+        quota_usec: quota,
+        period_usec: period.to_string(),
+    })
+}
+fn parse_cpu_usage(s: &str) -> Option<String> {
+    let mut usage = None;
+    let mut seen = std::collections::BTreeSet::new();
+    for line in s.lines() {
+        let mut w = line.split_ascii_whitespace();
+        let k = w.next()?;
+        let v = decimal(w.next()?)?;
+        if w.next().is_some() || !seen.insert(k) {
+            return None;
+        }
+        if k == "usage_usec" {
+            usage = Some(v.to_string());
+        }
+    }
+    usage
+}
+fn parse_io(s: &str) -> Option<Vec<NativeDeviceIo>> {
+    let mut out = Vec::new();
+    let mut devices = std::collections::BTreeSet::new();
+    for line in s.lines() {
+        if out.len() >= 256 {
+            return None;
+        }
+        let mut w = line.split_ascii_whitespace();
+        let (major, minor) = w.next()?.split_once(':')?;
+        let major = u32::try_from(decimal(major)?).ok()?;
+        let minor = u32::try_from(decimal(minor)?).ok()?;
+        if !devices.insert((major, minor)) {
+            return None;
+        }
+        let mut fields = std::collections::BTreeMap::new();
+        for pair in w {
+            let (k, v) = pair.split_once('=')?;
+            if fields.insert(k, decimal(v)?).is_some() {
+                return None;
+            }
+        }
+        out.push(NativeDeviceIo {
+            major,
+            minor,
+            read_bytes: fields.get("rbytes")?.to_string(),
+            write_bytes: fields.get("wbytes")?.to_string(),
+        });
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -395,6 +550,25 @@ mod tests {
             vec!["0"; 18].join(" ")
         );
         assert_eq!(proc_start(stat.as_bytes()).unwrap(), 42);
+    }
+    #[test]
+    fn exact_native_counter_parsing() {
+        assert_eq!(
+            parse_cpu_usage("usage_usec 9007199254740993\nuser_usec 7\n"),
+            Some("9007199254740993".into())
+        );
+        assert!(parse_cpu_usage("usage_usec 1\nusage_usec 2\n").is_none());
+        assert!(parse_counter("18446744073709551616\n").is_none());
+        assert_eq!(
+            parse_ceiling("max\n"),
+            Some(NativeLocalCeiling::NoLocalCeiling)
+        );
+        assert!(parse_quota("100 0").is_none());
+        assert!(parse_io("8:0 rbytes=1 wbytes=2\n8:0 rbytes=1 wbytes=2").is_none());
+        assert_eq!(
+            parse_io("8:0 rbytes=9007199254740993 wbytes=5 rios=1").unwrap()[0].read_bytes,
+            "9007199254740993"
+        );
     }
     #[test]
     fn real_user_activation_identity_and_exit() {
@@ -437,11 +611,25 @@ mod tests {
         assert_eq!(p.pid_alias(), a.pid);
         assert!(p.start_ticks() > 0);
         assert!(p.recheck().is_ok());
+        let sample = p.sample_resources().unwrap();
+        assert!(matches!(sample.cpu_usage_usec, NativeValue::Observed(_)));
+        assert!(matches!(sample.memory_bytes, NativeValue::Observed(_)));
+        let next = p.sample_resources().unwrap();
+        assert!(next.cpu_delta_usec(&sample).is_some());
+        let mut reset = next.clone();
+        reset.cpu_usage_usec = NativeValue::Observed("0".into());
+        let mut prior = sample.clone();
+        prior.cpu_usage_usec = NativeValue::Observed("1".into());
+        assert!(reset.cpu_delta_usec(&prior).is_none());
+        let mut other = next.clone();
+        other.readback_incarnation = Uuid::now_v7();
+        assert!(other.cpu_delta_usec(&sample).is_none());
         assert!(Command::new("/usr/bin/systemctl")
             .args(["--user", "stop", "--", &unit])
             .status()
             .unwrap()
             .success());
         assert!(p.recheck().is_err());
+        assert!(p.sample_resources().is_err());
     }
 }
