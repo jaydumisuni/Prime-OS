@@ -275,6 +275,90 @@ mod tests {
         );
     }
     #[test]
+    fn bounded_frame_decoder_rejects_duplicates_nested_unknown_and_bad_encoding() {
+        let raw = serde_json::to_vec(&frame()).unwrap();
+        assert_eq!(decode_projection_frame(&raw).unwrap(), frame());
+        assert_eq!(
+            decode_projection_frame(&vec![b' '; MAX_PROJECTION_FRAME_BYTES + 1]),
+            Err(FrameDecodeError::Size)
+        );
+        assert_eq!(
+            decode_projection_frame(&[0xff]),
+            Err(FrameDecodeError::Malformed)
+        );
+        let mut v = serde_json::to_value(frame()).unwrap();
+        v["binding"]["envelope"]["source"]["unexpected"] = true.into();
+        assert_eq!(
+            decode_projection_frame(&serde_json::to_vec(&v).unwrap()),
+            Err(FrameDecodeError::Malformed)
+        );
+        let raw = String::from_utf8(raw).unwrap();
+        let duplicated = raw.replacen("\"schema\":", "\"schema\":\"other\",\"schema\":", 1);
+        assert_eq!(
+            decode_projection_frame(duplicated.as_bytes()),
+            Err(FrameDecodeError::Malformed)
+        );
+    }
+
+    #[test]
+    fn silent_stream_lease_can_expire_without_frame() {
+        let mut r = receiver();
+        assert_eq!(r.check_lease(99), ProjectionOutcome::Apply);
+        assert_eq!(r.check_lease(100), ProjectionOutcome::ResyncRequired);
+        assert_eq!(r.accept(&frame(), 101), ProjectionOutcome::Terminal);
+    }
+
+    #[test]
+    fn fixture_snapshot_continuation_replay_and_eviction() {
+        let mut p = FixtureProjection::new(binding(), 2, 2).unwrap();
+        p.emit(ProjectionOperation::Upsert {
+            object_id: "b".into(),
+        })
+        .unwrap();
+        let s = p.snapshot().unwrap();
+        assert_eq!(s.object_ids, vec!["b"]);
+        p.emit(ProjectionOperation::Upsert {
+            object_id: "a".into(),
+        })
+        .unwrap();
+        p.emit(ProjectionOperation::Retract {
+            object_id: "b".into(),
+        })
+        .unwrap();
+        let mut r =
+            ProjectionReceiver::from_snapshot(s.binding.clone(), &s.sequence, 1, 20).unwrap();
+        for f in p.replay_after(&s).unwrap() {
+            assert_eq!(r.accept(&f, 2), ProjectionOutcome::Apply);
+        }
+        assert_eq!(p.snapshot().unwrap().object_ids, vec!["a"]);
+        p.emit(ProjectionOperation::Heartbeat).unwrap();
+        assert_eq!(p.replay_after(&s), Err(FixtureError::ResyncRequired));
+    }
+
+    #[test]
+    fn fixture_capacity_does_not_advance_sequence_and_reset_is_terminal() {
+        let mut p = FixtureProjection::new(binding(), 1, 1).unwrap();
+        p.emit(ProjectionOperation::Upsert {
+            object_id: "a".into(),
+        })
+        .unwrap();
+        let s = p.snapshot().unwrap();
+        assert_eq!(
+            p.emit(ProjectionOperation::Upsert {
+                object_id: "b".into()
+            }),
+            Err(FixtureError::Capacity)
+        );
+        assert_eq!(p.snapshot().unwrap(), s);
+        let reset = p.emit(ProjectionOperation::Reset).unwrap();
+        let mut r =
+            ProjectionReceiver::from_snapshot(s.binding.clone(), &s.sequence, 1, 20).unwrap();
+        assert_eq!(r.accept(&reset, 2), ProjectionOutcome::ResyncRequired);
+        assert_eq!(p.snapshot(), Err(FixtureError::Terminal));
+        assert_eq!(p.replay_after(&s), Err(FixtureError::Terminal));
+    }
+
+    #[test]
     fn unknown_operation_and_extra_wire_fields_are_rejected() {
         let mut v = serde_json::to_value(frame()).unwrap();
         v["operation"]["kind"] = "UNKNOWN".into();
@@ -282,5 +366,216 @@ mod tests {
         let mut v = serde_json::to_value(frame()).unwrap();
         v["unrecognized"] = true.into();
         assert!(serde_json::from_value::<ProjectionFrame>(v).is_err());
+    }
+}
+
+/// Candidate metadata-frame bound. This is not a negotiated transport.
+pub const MAX_PROJECTION_FRAME_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameDecodeError {
+    Size,
+    Malformed,
+    InvalidShape,
+}
+
+/// Decode one complete metadata frame, after checking the encoded byte bound.
+/// Streaming I/O must separately enforce the bound before allocating a buffer.
+pub fn decode_projection_frame(bytes: &[u8]) -> Result<ProjectionFrame, FrameDecodeError> {
+    if bytes.is_empty() || bytes.len() > MAX_PROJECTION_FRAME_BYTES {
+        return Err(FrameDecodeError::Size);
+    }
+    let frame: ProjectionFrame =
+        serde_json::from_slice(bytes).map_err(|_| FrameDecodeError::Malformed)?;
+    if frame.schema != PROJECTION_SCHEMA
+        || !frame.binding.shape()
+        || counter(&frame.sequence).is_none()
+    {
+        return Err(FrameDecodeError::InvalidShape);
+    }
+    if let ProjectionOperation::Upsert { object_id } | ProjectionOperation::Retract { object_id } =
+        &frame.operation
+    {
+        if !id(object_id) {
+            return Err(FrameDecodeError::InvalidShape);
+        }
+    }
+    Ok(frame)
+}
+
+impl ProjectionReceiver {
+    /// Call even during an idle stream. A caller must clear protected views
+    /// when this reports terminal/resync, independently of incoming frames.
+    pub fn check_lease(&mut self, now_tick: u64) -> ProjectionOutcome {
+        if self.terminal {
+            return ProjectionOutcome::Terminal;
+        }
+        if now_tick < self.last_tick || now_tick >= self.expiry_tick {
+            self.invalidate();
+            return ProjectionOutcome::ResyncRequired;
+        }
+        self.last_tick = now_tick;
+        ProjectionOutcome::Apply
+    }
+}
+
+/// A deterministic in-memory producer for non-sensitive fixtures. Its mutable
+/// borrow serializes snapshot/join and transitions. It is not live Core IPC,
+/// durable evidence, or a cross-Provider atomic snapshot.
+pub struct FixtureProjection {
+    binding: ProjectionBinding,
+    sequence: u64,
+    objects: std::collections::BTreeSet<String>,
+    replay: std::collections::VecDeque<ProjectionFrame>,
+    max_objects: usize,
+    max_replay: usize,
+    terminal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixtureSnapshot {
+    pub binding: ProjectionBinding,
+    pub sequence: String,
+    pub object_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixtureError {
+    InvalidShape,
+    Capacity,
+    ResyncRequired,
+    Terminal,
+}
+
+impl FixtureProjection {
+    pub fn new(
+        binding: ProjectionBinding,
+        max_objects: usize,
+        max_replay: usize,
+    ) -> Result<Self, FixtureError> {
+        if !binding.shape()
+            || max_objects == 0
+            || max_objects > 4096
+            || max_replay == 0
+            || max_replay > 256
+        {
+            return Err(FixtureError::InvalidShape);
+        }
+        Ok(Self {
+            binding,
+            sequence: 0,
+            objects: Default::default(),
+            replay: Default::default(),
+            max_objects,
+            max_replay,
+            terminal: false,
+        })
+    }
+
+    pub fn snapshot(&self) -> Result<FixtureSnapshot, FixtureError> {
+        if self.terminal {
+            return Err(FixtureError::Terminal);
+        }
+        Ok(FixtureSnapshot {
+            binding: self.binding.clone(),
+            sequence: self.sequence.to_string(),
+            object_ids: self.objects.iter().cloned().collect(),
+        })
+    }
+
+    pub fn emit(&mut self, op: ProjectionOperation) -> Result<ProjectionFrame, FixtureError> {
+        if self.terminal {
+            return Err(FixtureError::Terminal);
+        }
+        let seq = self
+            .sequence
+            .checked_add(1)
+            .filter(|n| *n < u64::MAX)
+            .ok_or(FixtureError::ResyncRequired)?;
+        match &op {
+            ProjectionOperation::Upsert { object_id } => {
+                if !id(object_id) {
+                    return Err(FixtureError::InvalidShape);
+                }
+                if !self.objects.contains(object_id) && self.objects.len() >= self.max_objects {
+                    return Err(FixtureError::Capacity);
+                }
+            }
+            ProjectionOperation::Retract { object_id } if !id(object_id) => {
+                return Err(FixtureError::InvalidShape)
+            }
+            _ => {}
+        }
+        let frame = ProjectionFrame {
+            schema: PROJECTION_SCHEMA.into(),
+            binding: self.binding.clone(),
+            sequence: seq.to_string(),
+            operation: op,
+        };
+        if serde_json::to_vec(&frame)
+            .map_err(|_| FixtureError::InvalidShape)?
+            .len()
+            > MAX_PROJECTION_FRAME_BYTES
+        {
+            return Err(FixtureError::Capacity);
+        }
+        match &frame.operation {
+            ProjectionOperation::Upsert { object_id } => {
+                self.objects.insert(object_id.clone());
+            }
+            ProjectionOperation::Retract { object_id } => {
+                self.objects.remove(object_id);
+            }
+            ProjectionOperation::Reset => {
+                self.terminal = true;
+                self.objects.clear();
+                self.replay.clear();
+            }
+            ProjectionOperation::Heartbeat => {}
+        }
+        self.sequence = seq;
+        if !self.terminal {
+            if self.replay.len() == self.max_replay {
+                self.replay.pop_front();
+            }
+            self.replay.push_back(frame.clone());
+        }
+        Ok(frame)
+    }
+
+    /// Return only the continuation for this exact projection and cursor.
+    /// An evicted cursor never returns a partial sequence as complete.
+    pub fn replay_after(
+        &self,
+        snapshot: &FixtureSnapshot,
+    ) -> Result<Vec<ProjectionFrame>, FixtureError> {
+        if self.terminal {
+            return Err(FixtureError::Terminal);
+        }
+        if !self.binding.same_domain(&snapshot.binding) {
+            return Err(FixtureError::ResyncRequired);
+        }
+        let cursor = counter(&snapshot.sequence).ok_or(FixtureError::ResyncRequired)?;
+        if cursor > self.sequence {
+            return Err(FixtureError::ResyncRequired);
+        }
+        if cursor == self.sequence {
+            return Ok(vec![]);
+        }
+        let next = cursor.checked_add(1).ok_or(FixtureError::ResyncRequired)?;
+        let first = self
+            .replay
+            .front()
+            .and_then(|f| counter(&f.sequence))
+            .ok_or(FixtureError::ResyncRequired)?;
+        if next < first {
+            return Err(FixtureError::ResyncRequired);
+        }
+        Ok(self
+            .replay
+            .iter()
+            .filter(|f| counter(&f.sequence).is_some_and(|n| n > cursor))
+            .cloned()
+            .collect())
     }
 }

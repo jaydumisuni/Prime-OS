@@ -36,6 +36,7 @@ pub enum ObservationFreshness {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ObservationSource {
     pub source_id: String,
     pub source_epoch: String,
@@ -48,6 +49,7 @@ pub struct ObservationSource {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ObservationEnvelope {
     pub schema: String,
     pub host_id: Uuid,
