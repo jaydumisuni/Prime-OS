@@ -1,0 +1,39 @@
+{
+  "schema": "prime.projection-frame.v1",
+  "binding": {
+    "instance_id": "00000000-0000-0000-0000-000000000003",
+    "disclosure_context": "00000000-0000-0000-0000-000000000004",
+    "query_revision": "query-1",
+    "envelope": {
+      "schema": "prime.observation-envelope.v1",
+      "host_id": "00000000-0000-0000-0000-000000000001",
+      "lineage_id": "00000000-0000-0000-0000-000000000002",
+      "generation_id": "generation",
+      "boot_epoch": "boot",
+      "core_epoch": "core",
+      "security_epoch": "security",
+      "source": {
+        "source_id": "core",
+        "source_epoch": "source",
+        "provider_id": null,
+        "provider_epoch": null,
+        "source_sequence": null,
+        "source_monotonic_ns": null,
+        "local_receipt_at": null
+      },
+      "observed_at": "2026-11-29T00:00:00Z",
+      "revision_domain": "process",
+      "revision": "snapshot",
+      "authorized_scope": "fixture",
+      "completeness": "UNKNOWN",
+      "provenance": "UNKNOWN",
+      "freshness": "UNKNOWN",
+      "limitations": []
+    }
+  },
+  "sequence": "9007199254740993",
+  "operation": {
+    "kind": "UPSERT",
+    "object_id": "p"
+  }
+}

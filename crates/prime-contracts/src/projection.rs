@@ -359,6 +359,76 @@ mod tests {
     }
 
     #[test]
+    fn fixture_pages_stay_on_one_snapshot_and_expire() {
+        let mut producer = FixtureProjection::new(binding(), 10, 10).unwrap();
+        for object_id in ["b", "a", "c"] {
+            producer
+                .emit(ProjectionOperation::Upsert {
+                    object_id: object_id.into(),
+                })
+                .unwrap();
+        }
+        let snapshot = producer.snapshot().unwrap();
+        let mut pager = FixturePager::new(Uuid::from_u128(80), snapshot.clone(), 1, 10).unwrap();
+        let first = pager.page(None, &snapshot.binding, 1, 2).unwrap();
+        assert_eq!(first.object_ids, vec!["a"]);
+        producer
+            .emit(ProjectionOperation::Retract {
+                object_id: "b".into(),
+            })
+            .unwrap();
+        let second = pager
+            .page(first.next.as_ref(), &snapshot.binding, 2, 3)
+            .unwrap();
+        assert_eq!(second.object_ids, vec!["b", "c"]);
+        assert!(second.next.is_none());
+        assert_eq!(
+            pager.page(None, &snapshot.binding, 1, 10),
+            Err(FixtureError::ResyncRequired)
+        );
+        assert_eq!(
+            pager.page(None, &snapshot.binding, 1, 11),
+            Err(FixtureError::Terminal)
+        );
+    }
+
+    #[test]
+    fn fixture_cursor_cannot_cross_snapshot_or_scope() {
+        let mut p = FixtureProjection::new(binding(), 10, 10).unwrap();
+        for object_id in ["a", "b"] {
+            p.emit(ProjectionOperation::Upsert {
+                object_id: object_id.into(),
+            })
+            .unwrap();
+        }
+        let s = p.snapshot().unwrap();
+        let mut a = FixturePager::new(Uuid::from_u128(80), s.clone(), 1, 20).unwrap();
+        let mut b = FixturePager::new(Uuid::from_u128(81), s.clone(), 1, 20).unwrap();
+        let page = a.page(None, &s.binding, 1, 2).unwrap();
+        assert_eq!(
+            b.page(page.next.as_ref(), &s.binding, 1, 3),
+            Err(FixtureError::ResyncRequired)
+        );
+        let mut other = s.binding.clone();
+        other.envelope.authorized_scope = "other".into();
+        assert_eq!(
+            a.page(None, &other, 1, 3),
+            Err(FixtureError::ResyncRequired)
+        );
+        assert_eq!(a.page(None, &s.binding, 1, 4), Err(FixtureError::Terminal));
+    }
+
+    #[test]
+    fn checked_in_cross_language_fixture_matches_rust() {
+        let bytes = include_bytes!("../../../fixtures/pm0/projection-frame-v1.json");
+        assert_eq!(decode_projection_frame(bytes).unwrap(), frame());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(bytes).unwrap(),
+            serde_json::to_value(frame()).unwrap()
+        );
+    }
+
+    #[test]
     fn unknown_operation_and_extra_wire_fields_are_rejected() {
         let mut v = serde_json::to_value(frame()).unwrap();
         v["operation"]["kind"] = "UNKNOWN".into();
@@ -577,5 +647,96 @@ impl FixtureProjection {
             .filter(|f| counter(&f.sequence).is_some_and(|n| n > cursor))
             .cloned()
             .collect())
+    }
+}
+
+/// Snapshot-bound fixture pagination. The cursor is not a wire credential;
+/// it remains in the fake broker. No hidden object count is returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixturePageCursor {
+    snapshot_id: Uuid,
+    next_index: usize,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixturePage {
+    pub object_ids: Vec<String>,
+    pub next: Option<FixturePageCursor>,
+}
+pub struct FixturePager {
+    snapshot_id: Uuid,
+    snapshot: FixtureSnapshot,
+    expiry_tick: u64,
+    last_tick: u64,
+    terminal: bool,
+}
+impl FixturePager {
+    pub fn new(
+        snapshot_id: Uuid,
+        snapshot: FixtureSnapshot,
+        now: u64,
+        expiry: u64,
+    ) -> Result<Self, FixtureError> {
+        if snapshot_id.is_nil()
+            || !snapshot.binding.shape()
+            || counter(&snapshot.sequence).is_none()
+            || now >= expiry
+            || snapshot.object_ids.len() > 4096
+            || snapshot.object_ids.iter().any(|v| !id(v))
+            || snapshot.object_ids.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(FixtureError::InvalidShape);
+        }
+        Ok(Self {
+            snapshot_id,
+            snapshot,
+            expiry_tick: expiry,
+            last_tick: now,
+            terminal: false,
+        })
+    }
+    pub fn page(
+        &mut self,
+        cursor: Option<&FixturePageCursor>,
+        current: &ProjectionBinding,
+        page_size: usize,
+        now: u64,
+    ) -> Result<FixturePage, FixtureError> {
+        if self.terminal {
+            return Err(FixtureError::Terminal);
+        }
+        if now < self.last_tick
+            || now >= self.expiry_tick
+            || !current.shape()
+            || !self.snapshot.binding.same_domain(current)
+        {
+            self.terminal = true;
+            return Err(FixtureError::ResyncRequired);
+        }
+        self.last_tick = now;
+        if page_size == 0 || page_size > 256 {
+            return Err(FixtureError::InvalidShape);
+        }
+        let index = match cursor {
+            Some(c)
+                if c.snapshot_id == self.snapshot_id
+                    && c.next_index < self.snapshot.object_ids.len() =>
+            {
+                c.next_index
+            }
+            Some(_) => return Err(FixtureError::ResyncRequired),
+            None => 0,
+        };
+        let end = (index + page_size).min(self.snapshot.object_ids.len());
+        Ok(FixturePage {
+            object_ids: self.snapshot.object_ids[index..end].to_vec(),
+            next: if end < self.snapshot.object_ids.len() {
+                Some(FixturePageCursor {
+                    snapshot_id: self.snapshot_id,
+                    next_index: end,
+                })
+            } else {
+                None
+            },
+        })
     }
 }
