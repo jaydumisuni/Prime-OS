@@ -165,7 +165,7 @@ pub enum ProviderReceiptError {
 pub struct ProviderMutationTracker {
     binding: ProviderMutationBinding,
     resolution: ProviderResolution,
-    last_receipt: Option<ProviderMutationReceipt>,
+    receipts: std::collections::BTreeMap<Uuid, ProviderMutationReceipt>,
     sealed: bool,
 }
 impl ProviderMutationTracker {
@@ -178,7 +178,7 @@ impl ProviderMutationTracker {
         Ok(Self {
             binding,
             resolution: ProviderResolution::Pending,
-            last_receipt: None,
+            receipts: std::collections::BTreeMap::new(),
             sealed: false,
         })
     }
@@ -220,20 +220,17 @@ impl ProviderMutationTracker {
             self.transport_lost();
             return Err(Invalid);
         }
-        if let Some(last) = &self.last_receipt {
-            if last == &receipt {
+        if let Some(prior) = self.receipts.get(&receipt.receipt_id) {
+            if prior == &receipt {
                 return Ok(self.resolution);
             }
-            if last.receipt_id == receipt.receipt_id {
-                // Contradictory authenticated evidence is retained as a
-                // protocol violation, not another attempt or a clean no-op.
-                self.resolution = ProviderResolution::ProtocolViolationReconcile;
-                self.sealed = true;
-                return Err(Conflicting);
-            }
-        }
-        if self.sealed {
             self.resolution = ProviderResolution::ProtocolViolationReconcile;
+            self.sealed = true;
+            return Err(Conflicting);
+        }
+        if self.sealed || self.receipts.len() >= 32 {
+            self.resolution = ProviderResolution::ProtocolViolationReconcile;
+            self.sealed = true;
             return Err(Terminal);
         }
         let next = match receipt.outcome {
@@ -266,7 +263,7 @@ impl ProviderMutationTracker {
             ProviderOutcome::Unknown => ProviderResolution::ReconcileRequired,
         };
         self.sealed = next != ProviderResolution::ReconcileRequired;
-        self.last_receipt = Some(receipt);
+        self.receipts.insert(receipt.receipt_id, receipt);
         self.resolution = next;
         Ok(next)
     }
@@ -361,6 +358,59 @@ mod tests {
         assert_eq!(
             t.observe_verified(&ctx(&b), changed),
             Err(ProviderReceiptError::Conflicting)
+        );
+        assert_eq!(
+            t.resolution(),
+            ProviderResolution::ProtocolViolationReconcile
+        );
+    }
+    #[test]
+    fn replay_history_survives_intermediate_unknown_receipts() {
+        let b = binding();
+        let mut t = ProviderMutationTracker::from_durable_dispatch(b.clone()).unwrap();
+        let mut first = receipt(&b);
+        first.outcome = ProviderOutcome::Unknown;
+        first.commit_tick = None;
+        assert_eq!(
+            t.observe_verified(&ctx(&b), first.clone()),
+            Ok(ProviderResolution::ReconcileRequired)
+        );
+        let mut second = first.clone();
+        second.receipt_id = Uuid::now_v7();
+        t.observe_verified(&ctx(&b), second).unwrap();
+        assert_eq!(
+            t.observe_verified(&ctx(&b), first.clone()),
+            Ok(ProviderResolution::ReconcileRequired)
+        );
+        first.evidence_ref = "altered".into();
+        assert_eq!(
+            t.observe_verified(&ctx(&b), first),
+            Err(ProviderReceiptError::Conflicting)
+        );
+        assert_eq!(
+            t.resolution(),
+            ProviderResolution::ProtocolViolationReconcile
+        );
+    }
+
+    #[test]
+    fn exhausted_receipt_capacity_fences_without_forgetting_history() {
+        let b = binding();
+        let mut t = ProviderMutationTracker::from_durable_dispatch(b.clone()).unwrap();
+        let mut r = receipt(&b);
+        r.outcome = ProviderOutcome::Unknown;
+        r.commit_tick = None;
+        for _ in 0..32 {
+            r.receipt_id = Uuid::now_v7();
+            assert_eq!(
+                t.observe_verified(&ctx(&b), r.clone()),
+                Ok(ProviderResolution::ReconcileRequired)
+            );
+        }
+        r.receipt_id = Uuid::now_v7();
+        assert_eq!(
+            t.observe_verified(&ctx(&b), r),
+            Err(ProviderReceiptError::Terminal)
         );
         assert_eq!(
             t.resolution(),
