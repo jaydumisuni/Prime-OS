@@ -3,8 +3,10 @@
 //! workload membership, isolation and principal/session mapping. This module
 //! pins process lifetime and checks kernel credentials on each message.
 use prime_contracts::{
-    ControlBundleState, ControlSessionBinding, ControlSessionState, HostProjection, LoginState,
-    CAPABILITY_INTERFACE, CAPABILITY_INTERFACE_VERSION,
+    select_disclosure, AssuranceKind, ClassificationFloor, ControlBundleState,
+    ControlSessionBinding, ControlSessionState, DisclosureDescriptor, DisclosureKey,
+    DisclosureKind, DisclosurePresentation, HostProjection, LoginState, ObservationCost,
+    PermissionFamily, CAPABILITY_INTERFACE, CAPABILITY_INTERFACE_VERSION,
 };
 use serde::Deserialize;
 use std::io;
@@ -364,7 +366,8 @@ pub struct InventoryReadDecision {
     pub policy_revision: String,
     pub classification_revision: String,
     pub decision_id: Uuid,
-    pub ordinary_host_summary: bool,
+    pub descriptor_id: Uuid,
+    pub descriptor: DisclosureDescriptor,
     pub valid_until_boottime_ns: u64,
 }
 
@@ -382,19 +385,60 @@ pub struct ScopedInventorySummary {
 pub struct InventoryReadGate {
     decision: InventoryReadDecision,
     terminal: bool,
+    window_started: u64,
+    requests: u32,
 }
 
 fn metadata(v: &str) -> bool {
     !v.is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control)
 }
 
+fn host_summary_descriptor_matches(
+    d: &InventoryReadDecision,
+    registry: &[DisclosureDescriptor],
+    cab: ControlBundleState,
+) -> bool {
+    let key = DisclosureKey {
+        operation: "READ_HOST".into(),
+        object_family: "host".into(),
+        field_class: "ordinary_host_summary".into(),
+    };
+    let Ok(selected) = select_disclosure(
+        registry,
+        &d.bundle_generation,
+        cab,
+        &key,
+        &d.descriptor_version,
+    ) else {
+        return false;
+    };
+    selected == &d.descriptor
+        && selected.descriptor_id == d.descriptor_id
+        && selected.kind == DisclosureKind::Summary
+        && selected.permission == PermissionFamily::OrdinaryInventory
+        && selected.assurance == AssuranceKind::AuthenticatedSession
+        && selected.classification == ClassificationFloor::Ordinary
+        && selected.cost == ObservationCost::Passive
+        && selected.presentation == DisclosurePresentation::ScopedView
+        && selected.allowed_fields == ["generation_id", "host_arch", "host_id"]
+        && !selected.externalization_allowed
+        && selected.transform_ref.is_none()
+        && selected.filter_fields.is_empty()
+        && selected.sort_fields.is_empty()
+        && selected.search_fields.is_empty()
+}
+
 impl InventoryReadGate {
-    pub fn from_core_decision(d: InventoryReadDecision) -> Result<Self, PeerError> {
+    pub fn from_core_decision(
+        d: InventoryReadDecision,
+        registry: &[DisclosureDescriptor],
+        cab: ControlBundleState,
+    ) -> Result<Self, PeerError> {
         let now = boottime_ns()?;
         if !d.binding.valid_shape()
             || d.decision_id.is_nil()
             || d.descriptor_version != "1"
-            || !d.ordinary_host_summary
+            || !host_summary_descriptor_matches(&d, registry, cab)
             || [
                 &d.bundle_generation,
                 &d.policy_revision,
@@ -404,12 +448,16 @@ impl InventoryReadGate {
             .any(|v| !metadata(v))
             || d.valid_until_boottime_ns <= now
             || d.valid_until_boottime_ns - now > MAX_LEASE_NS
+            || d.valid_until_boottime_ns - now
+                > u64::from(d.descriptor.limits.max_release_lease_ms) * 1_000_000
         {
             return Err(PeerError::DisclosureUnavailable);
         }
         Ok(Self {
             decision: d,
             terminal: false,
+            window_started: now,
+            requests: 0,
         })
     }
     /// The input is a consumed kernel-authenticated request. Exact current
@@ -420,6 +468,7 @@ impl InventoryReadGate {
         peer: &mut AdmittedPeer,
         request: KernelRequest,
         current: &InventoryReadDecision,
+        registry: &[DisclosureDescriptor],
         login: LoginState,
         session: ControlSessionState,
         cab: ControlBundleState,
@@ -436,6 +485,8 @@ impl InventoryReadGate {
             }
         };
         if &self.decision != current
+            || !host_summary_descriptor_matches(current, registry, cab)
+            || now < self.window_started
             || now >= self.decision.valid_until_boottime_ns
             || cab != ControlBundleState::Active
             || login != LoginState::ActiveUnlocked
@@ -449,6 +500,15 @@ impl InventoryReadGate {
         {
             return Err(PeerError::DisclosureUnavailable);
         }
+        let limits = &self.decision.descriptor.limits;
+        if now - self.window_started >= u64::from(limits.rate_window_ms) * 1_000_000 {
+            self.window_started = now;
+            self.requests = 0;
+        }
+        if self.requests >= limits.max_requests_per_window {
+            return Err(PeerError::DisclosureUnavailable);
+        }
+        self.requests += 1;
         if source.interface != CAPABILITY_INTERFACE
             || source.interface_version != CAPABILITY_INTERFACE_VERSION
             || source.host.host_id != current.binding.host_id
@@ -463,6 +523,13 @@ impl InventoryReadGate {
             host_arch: source.host.host_arch.clone(),
             generation_id: source.host.generation_id.clone(),
         };
+        if serde_json::to_vec(&summary)
+            .map_err(|_| PeerError::DisclosureUnavailable)?
+            .len()
+            > limits.max_bytes as usize
+        {
+            return Err(PeerError::DisclosureUnavailable);
+        }
         // Final local lease/liveness check. Real Core must additionally keep
         // issuer/policy/registry state coherent until protected bytes leave it.
         let final_tick = boottime_ns()?;
@@ -575,6 +642,41 @@ mod tests {
             check(&mut peer, legitimate),
             Ok(ReadOperation::InventorySummary)
         );
+        use prime_contracts::{ClosureGrade, DisclosureAudit, DisclosureLimits, ExistencePolicy};
+        let descriptor = DisclosureDescriptor {
+            descriptor_id: Uuid::now_v7(),
+            version: "1".into(),
+            bundle_generation: "fixture-cab".into(),
+            key: DisclosureKey {
+                operation: "READ_HOST".into(),
+                object_family: "host".into(),
+                field_class: "ordinary_host_summary".into(),
+            },
+            kind: DisclosureKind::Summary,
+            allowed_fields: vec!["generation_id".into(), "host_arch".into(), "host_id".into()],
+            permission: PermissionFamily::OrdinaryInventory,
+            assurance: AssuranceKind::AuthenticatedSession,
+            required_closure: ClosureGrade::Partial,
+            classification: ClassificationFloor::Ordinary,
+            cost: ObservationCost::Passive,
+            presentation: DisclosurePresentation::ScopedView,
+            audit: DisclosureAudit::Ordinary,
+            filter_fields: vec![],
+            sort_fields: vec![],
+            search_fields: vec![],
+            transform_ref: None,
+            externalization_allowed: false,
+            existence: ExistencePolicy::RevealWithinAuthorizedScope,
+            limits: DisclosureLimits {
+                max_objects: 1,
+                max_bytes: 4096,
+                max_requests_per_window: 4,
+                rate_window_ms: 1000,
+                max_release_lease_ms: 5000,
+                max_observation_age_ms: 1000,
+            },
+        };
+        let registry = vec![descriptor.clone()];
         let decision = InventoryReadDecision {
             binding: b.clone(),
             descriptor_version: "1".into(),
@@ -582,10 +684,28 @@ mod tests {
             policy_revision: "policy".into(),
             classification_revision: "ordinary".into(),
             decision_id: Uuid::now_v7(),
-            ordinary_host_summary: true,
+            descriptor_id: descriptor.descriptor_id,
+            descriptor,
             valid_until_boottime_ns: boottime_ns().unwrap() + 5_000_000_000,
         };
-        let mut gate = InventoryReadGate::from_core_decision(decision.clone()).unwrap();
+        assert!(InventoryReadGate::from_core_decision(
+            decision.clone(),
+            &[],
+            ControlBundleState::Active
+        )
+        .is_err());
+        assert!(InventoryReadGate::from_core_decision(
+            decision.clone(),
+            &[registry[0].clone(), registry[0].clone()],
+            ControlBundleState::Active
+        )
+        .is_err());
+        let mut gate = InventoryReadGate::from_core_decision(
+            decision.clone(),
+            &registry,
+            ControlBundleState::Active,
+        )
+        .unwrap();
         let source = HostProjection {
             interface: CAPABILITY_INTERFACE.into(),
             interface_version: CAPABILITY_INTERFACE_VERSION.into(),
@@ -601,6 +721,7 @@ mod tests {
                 &mut peer,
                 receiver.receive().unwrap(),
                 &decision,
+                &registry,
                 LoginState::ActiveUnlocked,
                 ControlSessionState::Active,
                 ControlBundleState::Active,
@@ -617,6 +738,7 @@ mod tests {
                 &mut peer,
                 receiver.receive().unwrap(),
                 &changed,
+                &registry,
                 LoginState::ActiveUnlocked,
                 ControlSessionState::Active,
                 ControlBundleState::Active,
