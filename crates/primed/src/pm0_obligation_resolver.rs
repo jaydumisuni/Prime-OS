@@ -29,7 +29,7 @@ fn binding(b: &ObligationSourceBinding) -> bool {
     !b.authority_id.is_nil() && token(&b.incarnation) && token(&b.revision)
 }
 fn digest<T: serde::Serialize>(v: &T) -> Result<String, ResolutionError> {
-    let bytes = serde_json::to_vec(v).map_err(|_| ResolutionError::Invalid)?;
+    let bytes = canonical_pm0_bytes(v).map_err(|_| ResolutionError::Invalid)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 fn closure(

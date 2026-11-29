@@ -1,6 +1,7 @@
 pub mod action_evidence;
 pub mod application;
 pub mod approval;
+pub mod canonical_pm0;
 pub mod control_session;
 pub mod disclosure;
 pub mod exec;
@@ -21,6 +22,7 @@ pub mod workload_observation;
 pub use action_evidence::*;
 pub use application::*;
 pub use approval::*;
+pub use canonical_pm0::*;
 pub use control_session::*;
 pub use disclosure::*;
 pub use exec::*;
