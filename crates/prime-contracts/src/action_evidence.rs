@@ -111,6 +111,14 @@ pub enum ActionOutcome {
     UnknownFinalState,
 }
 
+/// A separately qualified no-effect conclusion, not inferred from matching state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NoEffectOutcome {
+    CancelledBeforeCommit,
+    NoChange,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EvidenceStrength {
@@ -155,6 +163,11 @@ pub enum ActionJournalEvent {
         action_id: Uuid,
         reason: String,
     },
+    NoEffectReconciled {
+        action_id: Uuid,
+        outcome: NoEffectOutcome,
+        evidence: QualifiedEvidenceRef,
+    },
     Final {
         action_id: Uuid,
         outcome: ActionOutcome,
@@ -169,6 +182,7 @@ impl ActionJournalEvent {
             Self::Dispatched { action_id, .. }
             | Self::CommitObserved { action_id, .. }
             | Self::ReconciliationRequired { action_id, .. }
+            | Self::NoEffectReconciled { action_id, .. }
             | Self::Final { action_id, .. } => *action_id,
         }
     }
@@ -180,6 +194,7 @@ impl ActionJournalEvent {
                 Self::CommitObserved { evidence, .. } | Self::Final { evidence, .. } => {
                     evidence.valid_shape()
                 }
+                Self::NoEffectReconciled { evidence, .. } => evidence.valid_shape(),
                 Self::ReconciliationRequired { reason, .. } => bounded(reason),
             }
     }

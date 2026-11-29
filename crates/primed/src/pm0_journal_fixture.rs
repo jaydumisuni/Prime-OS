@@ -3,7 +3,7 @@
 //! SHA-256 checksums detect corruption; no rollback-resistant trust anchor.
 //! A reopened journal is reconciliation-only, never an admission/dispatch path.
 use prime_contracts::{
-    ActionAdmissionBinding, ActionJournalEvent, ActionOutcome, EvidenceStrength,
+    ActionAdmissionBinding, ActionJournalEvent, ActionOutcome, EvidenceStrength, NoEffectOutcome,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,6 +31,7 @@ pub enum Phase {
 struct State {
     binding: ActionAdmissionBinding,
     phase: Phase,
+    commit_observed: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -87,6 +88,7 @@ fn apply(
             State {
                 binding: binding.as_ref().clone(),
                 phase: Phase::Admitted,
+                commit_observed: false,
             },
         );
         return Ok(());
@@ -115,6 +117,23 @@ fn apply(
             ) =>
         {
             Phase::ReconciliationRequired
+        }
+        ActionJournalEvent::NoEffectReconciled {
+            outcome, evidence, ..
+        } => {
+            // Fixture policy requires a specifically qualified causal/no-effect
+            // receipt. Mere current-state equality or a generic observation
+            // is not a proof that an earlier dispatched effect did not occur.
+            if evidence.strength != EvidenceStrength::CausalityProven {
+                return Err(JournalError::ReconcileFirst);
+            }
+            match outcome {
+                NoEffectOutcome::CancelledBeforeCommit if !s.commit_observed => {
+                    Phase::Final(ActionOutcome::Cancelled)
+                }
+                NoEffectOutcome::NoChange => Phase::Final(ActionOutcome::NoChange),
+                _ => return Err(JournalError::ReconcileFirst),
+            }
         }
         ActionJournalEvent::Final {
             outcome, evidence, ..
@@ -146,6 +165,9 @@ fn apply(
         }
         _ => return Err(JournalError::ReconcileFirst),
     };
+    if matches!(event, ActionJournalEvent::CommitObserved { .. }) {
+        s.commit_observed = true;
+    }
     s.phase = next;
     Ok(())
 }
@@ -455,6 +477,90 @@ mod tests {
         assert_eq!(j.append(admit()), Err(JournalError::Io));
         assert_eq!(j.append(admit()), Err(JournalError::Poisoned));
     }
+    #[test]
+    fn qualified_no_effect_reconciliation_finalizes_after_dispatch_or_recovery() {
+        for (outcome, expected) in [
+            (NoEffectOutcome::NoChange, ActionOutcome::NoChange),
+            (
+                NoEffectOutcome::CancelledBeforeCommit,
+                ActionOutcome::Cancelled,
+            ),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("journal");
+            let mut j = FixtureJournal::create(&root).unwrap();
+            let id = admission().action_id;
+            j.append(admit()).unwrap();
+            j.append(dispatch()).unwrap();
+            j.append(ActionJournalEvent::Final {
+                action_id: id,
+                outcome: ActionOutcome::UnknownFinalState,
+                evidence: evidence(),
+            })
+            .unwrap();
+            drop(j);
+            let mut j = FixtureJournal::recover(&root).unwrap();
+            let weak = ActionJournalEvent::NoEffectReconciled {
+                action_id: id,
+                outcome,
+                evidence: evidence(),
+            };
+            assert_eq!(j.append(weak), Err(JournalError::ReconcileFirst));
+            let mut qualified = evidence();
+            qualified.strength = EvidenceStrength::CausalityProven;
+            j.append(ActionJournalEvent::NoEffectReconciled {
+                action_id: id,
+                outcome,
+                evidence: qualified,
+            })
+            .unwrap();
+            assert_eq!(j.phase(id), Some(Phase::Final(expected)));
+            assert_eq!(
+                FixtureJournal::recover(&root).unwrap().phase(id),
+                Some(Phase::Final(expected))
+            );
+        }
+    }
+
+    #[test]
+    fn cancellation_cannot_erase_prior_commit_but_qualified_no_change_can_finalize() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("journal");
+        let mut j = FixtureJournal::create(&root).unwrap();
+        let id = admission().action_id;
+        j.append(admit()).unwrap();
+        j.append(dispatch()).unwrap();
+        j.append(ActionJournalEvent::CommitObserved {
+            action_id: id,
+            evidence: evidence(),
+        })
+        .unwrap();
+        j.append(ActionJournalEvent::ReconciliationRequired {
+            action_id: id,
+            reason: "fixture".into(),
+        })
+        .unwrap();
+        drop(j);
+        let mut j = FixtureJournal::recover(&root).unwrap();
+        let mut qualified = evidence();
+        qualified.strength = EvidenceStrength::CausalityProven;
+        assert_eq!(
+            j.append(ActionJournalEvent::NoEffectReconciled {
+                action_id: id,
+                outcome: NoEffectOutcome::CancelledBeforeCommit,
+                evidence: qualified.clone()
+            }),
+            Err(JournalError::ReconcileFirst)
+        );
+        j.append(ActionJournalEvent::NoEffectReconciled {
+            action_id: id,
+            outcome: NoEffectOutcome::NoChange,
+            evidence: qualified,
+        })
+        .unwrap();
+        assert_eq!(j.phase(id), Some(Phase::Final(ActionOutcome::NoChange)));
+    }
+
     #[test]
     fn no_final_success_from_admission_or_unknown_evidence() {
         let d = tempfile::tempdir().unwrap();
