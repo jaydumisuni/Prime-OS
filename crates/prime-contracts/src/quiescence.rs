@@ -261,6 +261,8 @@ pub enum TransitionLeaseError {
     Stale,
     Unsafe,
     ReconcileFirst,
+    Replay,
+    Capacity,
 }
 struct Lease {
     binding: TransitionBinding,
@@ -275,6 +277,7 @@ struct Lease {
 pub struct TransitionLeaseRegistry {
     host_id: Uuid,
     lease: Option<Lease>,
+    retired: std::collections::BTreeSet<Uuid>,
 }
 impl TransitionLeaseRegistry {
     pub fn new(host_id: Uuid) -> Option<Self> {
@@ -284,6 +287,7 @@ impl TransitionLeaseRegistry {
             Some(Self {
                 host_id,
                 lease: None,
+                retired: std::collections::BTreeSet::new(),
             })
         }
     }
@@ -302,6 +306,12 @@ impl TransitionLeaseRegistry {
         }
         if !binding.valid_shape() || binding.host_id != self.host_id || now >= deadline {
             return Err(Invalid);
+        }
+        if self.retired.contains(&binding.transaction_id) {
+            return Err(Replay);
+        }
+        if self.retired.len() >= 4096 {
+            return Err(Capacity);
         }
         self.lease = Some(Lease {
             binding,
@@ -391,6 +401,7 @@ impl TransitionLeaseRegistry {
         {
             return Err(ReconcileFirst);
         }
+        self.retired.insert(b.transaction_id);
         self.lease = None;
         Ok(())
     }
@@ -547,7 +558,17 @@ mod tests {
         );
         r.release_reconciled(&w.binding, "verified-fixture-terminal")
             .unwrap();
-        let w = fixture();
+        assert_eq!(
+            r.acquire(w.binding.clone(), 1, 10),
+            Err(TransitionLeaseError::Replay)
+        );
+        let mut w = fixture();
+        w.binding.transaction_id = id(100);
+        w.current_blocker_closure.scope = w.binding.scope();
+        w.current_blocker_qualification.scope = w.binding.scope();
+        w.future_admission_closure.scope = w.binding.scope();
+        w.future_admission_qualification.scope = w.binding.scope();
+        w.paths[0].transition_id = w.binding.transaction_id;
         r.acquire(w.binding.clone(), 1, 10).unwrap();
         r.enter_quiescing(&w, 2).unwrap();
         assert_eq!(
