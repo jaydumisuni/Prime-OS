@@ -99,10 +99,16 @@ impl ObservationEnvelope {
             return Err(ObservationShapeError::EmptyIdentity);
         }
         let required = [
-            &self.generation_id, &self.boot_epoch, &self.core_epoch,
-            &self.security_epoch, &self.source.source_id,
-            &self.source.source_epoch, &self.observed_at, &self.revision_domain,
-            &self.revision, &self.authorized_scope,
+            &self.generation_id,
+            &self.boot_epoch,
+            &self.core_epoch,
+            &self.security_epoch,
+            &self.source.source_id,
+            &self.source.source_epoch,
+            &self.observed_at,
+            &self.revision_domain,
+            &self.revision,
+            &self.authorized_scope,
         ];
         if required.iter().any(|s| !bounded(s)) {
             return Err(ObservationShapeError::InvalidBounds);
@@ -115,14 +121,18 @@ impl ObservationEnvelope {
             return Err(ObservationShapeError::MissingReceipt);
         }
         if [&s.provider_id, &s.provider_epoch, &s.local_receipt_at]
-            .into_iter().flatten().any(|v| !bounded(v))
+            .into_iter()
+            .flatten()
+            .any(|v| !bounded(v))
             || self.limitations.len() > 128
             || self.limitations.iter().any(|v| !bounded(v))
         {
             return Err(ObservationShapeError::InvalidBounds);
         }
         if [&s.source_sequence, &s.source_monotonic_ns]
-            .into_iter().flatten().any(|v| !decimal_counter(v))
+            .into_iter()
+            .flatten()
+            .any(|v| !decimal_counter(v))
         {
             return Err(ObservationShapeError::InvalidCounter);
         }
@@ -144,13 +154,17 @@ mod tests {
             core_epoch: "core".into(),
             security_epoch: "security".into(),
             source: ObservationSource {
-                source_id: "fixture".into(), source_epoch: "epoch".into(),
-                provider_id: None, provider_epoch: None,
+                source_id: "fixture".into(),
+                source_epoch: "epoch".into(),
+                provider_id: None,
+                provider_epoch: None,
                 source_sequence: Some("9007199254740993".into()),
-                source_monotonic_ns: None, local_receipt_at: None,
+                source_monotonic_ns: None,
+                local_receipt_at: None,
             },
             observed_at: "2026-11-29T00:00:00Z".into(),
-            revision_domain: "workload".into(), revision: "opaque".into(),
+            revision_domain: "workload".into(),
+            revision: "opaque".into(),
             authorized_scope: "fixture-scope".into(),
             completeness: ObservationCompleteness::Unknown,
             provenance: ObservationProvenance::Unknown,
@@ -165,7 +179,10 @@ mod tests {
         assert_eq!(e.validate_shape(), Ok(()));
         let json = serde_json::to_value(&e).unwrap();
         assert_eq!(json["source"]["source_sequence"], "9007199254740993");
-        assert_eq!(serde_json::from_value::<ObservationEnvelope>(json).unwrap(), e);
+        assert_eq!(
+            serde_json::from_value::<ObservationEnvelope>(json).unwrap(),
+            e
+        );
     }
 
     #[test]
@@ -173,7 +190,10 @@ mod tests {
         for counter in ["", "-1", "+1", "01", "18446744073709551616", "1.5"] {
             let mut e = fixture();
             e.source.source_sequence = Some(counter.into());
-            assert_eq!(e.validate_shape(), Err(ObservationShapeError::InvalidCounter));
+            assert_eq!(
+                e.validate_shape(),
+                Err(ObservationShapeError::InvalidCounter)
+            );
         }
     }
 
@@ -181,9 +201,15 @@ mod tests {
     fn provider_requires_epoch_and_local_receipt() {
         let mut e = fixture();
         e.source.provider_id = Some("p".into());
-        assert_eq!(e.validate_shape(), Err(ObservationShapeError::InvalidProviderPair));
+        assert_eq!(
+            e.validate_shape(),
+            Err(ObservationShapeError::InvalidProviderPair)
+        );
         e.source.provider_epoch = Some("p-epoch".into());
-        assert_eq!(e.validate_shape(), Err(ObservationShapeError::MissingReceipt));
+        assert_eq!(
+            e.validate_shape(),
+            Err(ObservationShapeError::MissingReceipt)
+        );
         e.source.local_receipt_at = Some("2026-11-29T00:00:01Z".into());
         assert_eq!(e.validate_shape(), Ok(()));
     }
@@ -192,19 +218,31 @@ mod tests {
     fn rejects_unknown_version_and_unbounded_metadata() {
         let mut e = fixture();
         e.schema = "future".into();
-        assert_eq!(e.validate_shape(), Err(ObservationShapeError::UnsupportedSchema));
+        assert_eq!(
+            e.validate_shape(),
+            Err(ObservationShapeError::UnsupportedSchema)
+        );
         e.schema = OBSERVATION_SCHEMA.into();
         e.limitations = vec!["x".into(); 129];
-        assert_eq!(e.validate_shape(), Err(ObservationShapeError::InvalidBounds));
+        assert_eq!(
+            e.validate_shape(),
+            Err(ObservationShapeError::InvalidBounds)
+        );
     }
 
     #[test]
     fn rejects_nil_host_and_empty_scope() {
         let mut e = fixture();
         e.host_id = Uuid::nil();
-        assert_eq!(e.validate_shape(), Err(ObservationShapeError::EmptyIdentity));
+        assert_eq!(
+            e.validate_shape(),
+            Err(ObservationShapeError::EmptyIdentity)
+        );
         e = fixture();
         e.authorized_scope.clear();
-        assert_eq!(e.validate_shape(), Err(ObservationShapeError::InvalidBounds));
+        assert_eq!(
+            e.validate_shape(),
+            Err(ObservationShapeError::InvalidBounds)
+        );
     }
 }

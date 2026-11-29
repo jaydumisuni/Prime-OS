@@ -3,6 +3,7 @@ pub mod exec;
 pub mod generation;
 pub mod observation;
 pub mod policy;
+pub mod projection;
 pub mod storage;
 pub mod system;
 
@@ -11,6 +12,7 @@ pub use exec::*;
 pub use generation::*;
 pub use observation::*;
 pub use policy::*;
+pub use projection::*;
 pub use storage::*;
 pub use system::*;
 
