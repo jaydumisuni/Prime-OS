@@ -1,0 +1,5 @@
+# PM0 deterministic fake/replay Core candidate
+
+Source: Manager ROADMAP §§10, 12, 24–28, 46–50, 53. Test-only Core/broker integration composes the typed observation frame, snapshot/replay producer, disclosure fence, receive state and a renderer-safe presentation. The fake broker never exposes grant/context/fence metadata in its presentation. Lock, transport incarnation change, mixed Host, expiry and replay eviction fail closed and purge the visible fixture. Tests include a deterministic bounded invalid-UTF8/truncation mutation corpus. This is not a fuzzing engine or proof of actual IPC/sandbox enforcement.
+
+Only the test fixture can construct this fake Core. It has no production endpoint, privileged action or authentication source. Fresh context issuance, authenticated broker admission, actual sandbox/descriptor isolation, bounded transport, durable authoritative events, all remaining capability fixtures and real property/fuzz coverage remain open. The action journal fixture is separate and does not perform effects.
