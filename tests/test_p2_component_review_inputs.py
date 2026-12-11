@@ -2351,3 +2351,17 @@ def test_rejects_git_metadata_mode_change_after_index_probe(
     else:
         raise AssertionError("Git metadata custody change admitted")
     assert replaced
+
+
+def test_rejects_shared_writable_linked_git_directory(tmp_path: Path) -> None:
+    root, head = sample_repo(tmp_path)
+    external_git = tmp_path / "external-git"
+    (root / ".git").rename(external_git)
+    external_git.chmod(0o777)
+    (root / ".git").write_text(f"gitdir: {external_git}\n", encoding="utf-8")
+    try:
+        module.build_manifest(root, head)
+    except module.ReviewInputError as error:
+        assert "writable" in str(error)
+    else:
+        raise AssertionError("shared-writable Git metadata directory admitted")

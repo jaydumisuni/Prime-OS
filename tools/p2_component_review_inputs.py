@@ -155,6 +155,26 @@ def require_git_metadata_entry(repo: Path) -> None:
         raise ReviewInputError("hardlinked Git metadata entry")
 
 
+def require_protected_git_directories(repo: Path) -> None:
+    """Protect the resolved worktree Git directory and shared object authority."""
+    for option in ("--absolute-git-dir", "--git-common-dir"):
+        try:
+            raw = git(repo, "rev-parse", option).decode().strip()
+        except UnicodeError as exc:
+            raise ReviewInputError("Git metadata directory identity is invalid") from exc
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = repo / candidate
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError as exc:
+            raise ReviewInputError("Git metadata directory cannot be resolved") from exc
+        if candidate != resolved:
+            raise ReviewInputError("Git metadata directory uses a noncanonical path")
+        require_private_directory(resolved)
+        require_protected_ancestors(resolved)
+
+
 def read_review_stat(file: Path) -> os.stat_result:
     try:
         return file.lstat()
@@ -173,6 +193,7 @@ def build_manifest(repo: Path, expected_head: str) -> dict:
     initial_root = repo.lstat()
     require_protected_ancestors(repo)
     require_git_metadata_entry(repo)
+    require_protected_git_directories(repo)
     initial_git_metadata = (repo / ".git").lstat()
     root = Path(git(repo, "rev-parse", "--show-toplevel").decode().strip()).resolve()
     if root != repo.resolve():
