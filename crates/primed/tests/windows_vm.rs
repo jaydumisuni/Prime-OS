@@ -2212,6 +2212,19 @@ fn w8_proof_session_root_rejects_qemu_option_delimiters() {
             "QEMU option delimiter accepted in root: {unsafe_name:?}"
         );
     }
+
+    // Cover the full Unicode C1 control block, not only selected examples.
+    // These scalars can be invisible or line-oriented in logs and must be
+    // rejected before the runtime root is admitted as QEMU path authority.
+    for scalar in 0x80..=0x9f {
+        let unsafe_name = format!("c1-runtime{}spoof", char::from(scalar));
+        let root = dir.path().join(&unsafe_name);
+        private_runtime_dir(&root);
+        assert!(
+            vm_session_paths(&root, "app-001", "session-a").is_err(),
+            "C1 control U+{scalar:04X} accepted in QEMU runtime root"
+        );
+    }
 }
 
 #[cfg(unix)]
