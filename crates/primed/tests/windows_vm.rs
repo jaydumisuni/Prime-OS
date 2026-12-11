@@ -1003,6 +1003,49 @@ fn qemu_plan_rejects_option_injection_through_runtime_paths() {
             "U+{scalar:04X}: {error}"
         );
     }
+
+    // Keep the executable-plan boundary aligned with vm_session_paths:
+    // Unicode noncharacters are valid Rust chars but must never enter a
+    // QEMU path field. Cover both runtime_dir and overlay_image independently.
+    let mut noncharacters: Vec<u32> = (0xFDD0..=0xFDEF).collect();
+    for plane in 0..=16 {
+        noncharacters.push(plane * 0x10000 + 0xFFFE);
+        noncharacters.push(plane * 0x10000 + 0xFFFF);
+    }
+    for scalar in noncharacters {
+        let ch = char::from_u32(scalar).expect("Unicode noncharacter is a scalar value");
+        let unsafe_runtime = dir.path().join(format!("runtime-nonchar-{ch}-spoof"));
+        fs::create_dir(&unsafe_runtime).unwrap();
+        let runtime_error = build_qemu_plan(&VmPlanRequest {
+            qemu_binary: "/usr/bin/qemu-system-x86_64".into(),
+            overlay_image: overlay.clone(),
+            runtime_dir: unsafe_runtime,
+            memory_mib: 2048,
+            vcpus: 2,
+            usb_nodes: vec![],
+        })
+        .unwrap_err();
+        assert!(
+            runtime_error.to_string().contains("delimiter"),
+            "runtime U+{scalar:04X}: {runtime_error}"
+        );
+
+        let unsafe_overlay = runtime.join(format!("overlay-nonchar-{ch}-spoof.qcow2"));
+        fs::write(&unsafe_overlay, b"overlay").unwrap();
+        let overlay_error = build_qemu_plan(&VmPlanRequest {
+            qemu_binary: "/usr/bin/qemu-system-x86_64".into(),
+            overlay_image: unsafe_overlay,
+            runtime_dir: runtime.clone(),
+            memory_mib: 2048,
+            vcpus: 2,
+            usb_nodes: vec![],
+        })
+        .unwrap_err();
+        assert!(
+            overlay_error.to_string().contains("delimiter"),
+            "overlay U+{scalar:04X}: {overlay_error}"
+        );
+    }
 }
 
 #[test]
