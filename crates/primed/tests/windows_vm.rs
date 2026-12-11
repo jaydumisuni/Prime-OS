@@ -981,6 +981,28 @@ fn qemu_plan_rejects_option_injection_through_runtime_paths() {
         .unwrap_err();
         assert!(error.to_string().contains("delimiter"), "{error}");
     }
+
+    // build_qemu_plan validates paths independently of vm_session_paths;
+    // every C1 control must be refused at this executable-plan boundary too.
+    for scalar in 0x80..=0x9f {
+        let unsafe_runtime = dir
+            .path()
+            .join(format!("runtime-c1-{}-spoof", char::from(scalar)));
+        fs::create_dir(&unsafe_runtime).unwrap();
+        let error = build_qemu_plan(&VmPlanRequest {
+            qemu_binary: "/usr/bin/qemu-system-x86_64".into(),
+            overlay_image: overlay.clone(),
+            runtime_dir: unsafe_runtime,
+            memory_mib: 2048,
+            vcpus: 2,
+            usb_nodes: vec![],
+        })
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("delimiter"),
+            "U+{scalar:04X}: {error}"
+        );
+    }
 }
 
 #[test]
