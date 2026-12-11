@@ -651,17 +651,48 @@ fn validate_package_path(path: &Path) -> Result<(), ComponentAdmissionError> {
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(ComponentAdmissionError::UnsafePackagePath);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1 {
-            return Err(ComponentAdmissionError::UnsafePackagePath);
-        }
-    }
     // A regular final file can still be reached through a symlinked parent.
     // Reject aliases and traversal so the admitted package path is canonical.
     if fs::canonicalize(path)? != path {
         return Err(ComponentAdmissionError::UnsafePackagePath);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // The package must not be replaceable or writable by another principal
+        // between digest verification and the later install handoff.
+        let effective_uid = unsafe { libc::geteuid() };
+        if metadata.nlink() != 1
+            || (metadata.uid() != 0 && metadata.uid() != effective_uid)
+            || metadata.mode() & (0o022 | 0o7000) != 0
+        {
+            return Err(ComponentAdmissionError::UnsafePackagePath);
+        }
+        let mut child = path;
+        for parent in path.ancestors().skip(1) {
+            let parent_metadata = fs::symlink_metadata(parent)?;
+            if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
+                return Err(ComponentAdmissionError::UnsafePackagePath);
+            }
+            let parent_uid = parent_metadata.uid();
+            if (parent_uid != 0 && parent_uid != effective_uid)
+                || parent_metadata.mode() & 0o6000 != 0
+            {
+                return Err(ComponentAdmissionError::UnsafePackagePath);
+            }
+            if parent_metadata.mode() & 0o022 != 0 {
+                // Permit a root-owned sticky temporary parent only when its
+                // child is owned by this process; ordinary shared-writable
+                // ancestors can replace the verified package pathname.
+                let sticky_root = parent_metadata.mode() & 0o1000 != 0
+                    && parent_uid == 0
+                    && child.metadata()?.uid() == effective_uid;
+                if !sticky_root {
+                    return Err(ComponentAdmissionError::UnsafePackagePath);
+                }
+            }
+            child = parent;
+        }
     }
     Ok(())
 }
@@ -1881,6 +1912,59 @@ mod tests {
             ));
         }
     }
+    #[cfg(unix)]
+    #[test]
+    fn offline_package_rejects_group_or_world_writable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let bytes = b"origins-package-v2";
+        let (_dir, path) = write_package(bytes);
+        let manifest = manifest(bytes);
+        for mode in [0o664, 0o666] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(matches!(
+                verify_offline_component_package(
+                    &path,
+                    &manifest,
+                    &context(&[]),
+                    |_| true,
+                    |_, _| true,
+                ),
+                Err(ComponentAdmissionError::UnsafePackagePath)
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn offline_package_rejects_shared_writable_parent_but_allows_sticky_tmp() {
+        use std::os::unix::fs::PermissionsExt;
+        let bytes = b"origins-package-v2";
+        let (dir, path) = write_package(bytes);
+        let manifest = manifest(bytes);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            verify_offline_component_package(
+                &path,
+                &manifest,
+                &context(&[]),
+                |_| true,
+                |_, _| true,
+            ),
+            Err(ComponentAdmissionError::UnsafePackagePath)
+        ));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(
+            verify_offline_component_package(
+                &path,
+                &manifest,
+                &context(&[]),
+                |_| true,
+                |_, _| true,
+            ),
+            Ok(ComponentAdmissionOutcome::Ready(_))
+        ));
+    }
+
     #[cfg(unix)]
     #[test]
     fn offline_package_rejects_hardlinked_external_alias() {
