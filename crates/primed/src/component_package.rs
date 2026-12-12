@@ -80,6 +80,13 @@ impl ComponentTransactionState {
         matches!(self, Self::Applied | Self::RolledBack)
     }
 
+    /// Whether a durable transaction still needs a recovery action before it
+    /// can be treated as settled. Failed is not settled: it must first enter
+    /// RecoveryRequired, and only a verified rollback can close that path.
+    pub fn requires_recovery(&self) -> bool {
+        matches!(self, Self::Failed { .. } | Self::RecoveryRequired { .. })
+    }
+
     // A terminal state cannot be reached directly from planning or failure.
     // Callers must record application and, when needed, recovery first.
     pub fn advance(self, next: Self) -> Result<Self, ComponentTransactionTransitionError> {

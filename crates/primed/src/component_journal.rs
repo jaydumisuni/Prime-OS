@@ -76,7 +76,7 @@ impl ComponentTransactionJournal {
         }
         // Bound the actual read as well as the metadata preflight: the file may
         // grow between stat and read, and evidence ingestion must stay bounded.
-        let mut file = File::open(path)?;
+        let file = File::open(path)?;
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         Read::take(file, (MAX_JOURNAL_BYTES + 1) as u64).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_JOURNAL_BYTES {
@@ -247,6 +247,7 @@ mod tests {
         .unwrap();
         let failed = ComponentTransactionJournal::read(&path).unwrap();
         assert!(!failed.states.last().unwrap().is_success());
+        assert!(failed.states.last().unwrap().requires_recovery());
         assert!(ComponentTransactionJournal::advance(&path, State::RolledBack).is_err());
         ComponentTransactionJournal::advance(
             &path,
@@ -257,6 +258,7 @@ mod tests {
         .unwrap();
         let recovered = ComponentTransactionJournal::advance(&path, State::RolledBack).unwrap();
         assert!(recovered.states.last().unwrap().is_success());
+        assert!(!recovered.states.last().unwrap().requires_recovery());
         assert_eq!(ComponentTransactionJournal::read(&path).unwrap(), recovered);
     }
 
