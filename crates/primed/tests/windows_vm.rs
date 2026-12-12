@@ -3374,3 +3374,36 @@ fn runtime_observation_rejects_unrecognized_authority_fields() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn vm_process_guard_terminates_and_reaps_child_on_explicit_cleanup() {
+    use primed::windows_vm::{QemuPlan, VmProcessGuard};
+    use std::path::PathBuf;
+    let plan = QemuPlan {
+        program: PathBuf::from("/bin/sleep"),
+        args: vec!["30".to_owned()],
+    };
+    let mut guard = VmProcessGuard::spawn(&plan).unwrap();
+    let pid = guard.id();
+    let status = guard.terminate_and_reap().unwrap();
+    assert!(!status.success());
+    assert!(guard.try_wait().unwrap().is_some());
+    assert!(std::fs::read(format!("/proc/{pid}/stat")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn vm_process_guard_drop_kills_and_reaps_live_child() {
+    use primed::windows_vm::{QemuPlan, VmProcessGuard};
+    use std::path::PathBuf;
+    let plan = QemuPlan {
+        program: PathBuf::from("/bin/sleep"),
+        args: vec!["30".to_owned()],
+    };
+    let pid = {
+        let guard = VmProcessGuard::spawn(&plan).unwrap();
+        guard.id()
+    };
+    assert!(std::fs::read(format!("/proc/{pid}/stat")).is_err());
+}

@@ -9,6 +9,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use thiserror::Error;
 
 pub const WINDOWS_VM_GUEST_SCHEMA: &str = "prime.windows-vm-guest.v1";
@@ -73,6 +74,54 @@ pub struct VmPlanRequest {
 pub struct QemuPlan {
     pub program: PathBuf,
     pub args: Vec<String>,
+}
+
+/// Owns a QEMU child until it has been observed exited or explicitly reaped.
+/// Dropping a live guard kills and waits for the child on early-return paths.
+#[derive(Debug)]
+pub struct VmProcessGuard {
+    child: Child,
+}
+
+impl VmProcessGuard {
+    /// Start an already-admitted plan. This is process control only, not guest
+    /// or Windows workload qualification; the launcher must revalidate input.
+    pub fn spawn(plan: &QemuPlan) -> io::Result<Self> {
+        let child = Command::new(&plan.program)
+            .args(&plan.args)
+            .stdin(Stdio::null())
+            .spawn()?;
+        Ok(Self { child })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// Terminate and synchronously reap this VM child. Repeated calls are safe.
+    pub fn terminate_and_reap(&mut self) -> io::Result<std::process::ExitStatus> {
+        if self.child.try_wait()?.is_none() {
+            match self.child.kill() {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.child.wait()
+    }
+}
+
+impl Drop for VmProcessGuard {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
