@@ -2305,4 +2305,38 @@ mod tests {
             Err(ComponentAdmissionError::InstalledManifestMismatch(id)) if id == consumer.component_id
         ));
     }
+
+    #[test]
+    fn lifecycle_failure_requires_recovery_before_rollback_and_never_reports_success() {
+        let planned = ComponentTransactionState::Planned;
+        let applying = planned
+            .advance(ComponentTransactionState::Applying)
+            .unwrap();
+        let failed = applying
+            .advance(ComponentTransactionState::Failed {
+                reason: "package staging failed".to_owned(),
+            })
+            .unwrap();
+        assert!(!failed.is_success());
+        assert!(failed
+            .clone()
+            .advance(ComponentTransactionState::RolledBack)
+            .is_err());
+        let recovery = failed
+            .advance(ComponentTransactionState::RecoveryRequired {
+                reason: "restore prior inventory and retained data".to_owned(),
+            })
+            .unwrap();
+        assert!(!recovery.is_success());
+        let rolled_back = recovery
+            .advance(ComponentTransactionState::RolledBack)
+            .unwrap();
+        assert!(rolled_back.is_success());
+        let applied = ComponentTransactionState::Planned
+            .advance(ComponentTransactionState::Applying)
+            .unwrap()
+            .advance(ComponentTransactionState::Applied)
+            .unwrap();
+        assert!(applied.is_success());
+    }
 }
