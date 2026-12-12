@@ -10,7 +10,7 @@ use prime_contracts::valid_component_identifier;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
@@ -84,7 +84,9 @@ impl ComponentTransactionJournal {
             Err(error) => return Err(ComponentJournalError::Io(error)),
         };
         let metadata = file.metadata()?;
-        if !metadata.is_file() {
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            // A second hard-link name would let another writer mutate the
+            // journal outside the path whose transaction history is tracked.
             return Err(ComponentJournalError::UnsafePath);
         }
         if metadata.len() > MAX_JOURNAL_BYTES as u64 {
@@ -320,6 +322,24 @@ mod tests {
         ));
     }
     #[cfg(unix)]
+    #[test]
+    fn journal_rejects_hard_linked_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transaction.json");
+        ComponentTransactionJournal::create(&path, plan()).unwrap();
+        let alias = dir.path().join("transaction-alias.json");
+        fs::hard_link(&path, &alias).unwrap();
+
+        assert!(matches!(
+            ComponentTransactionJournal::read(&path),
+            Err(ComponentJournalError::UnsafePath)
+        ));
+        assert!(matches!(
+            ComponentTransactionJournal::read(&alias),
+            Err(ComponentJournalError::UnsafePath)
+        ));
+    }
+
     #[test]
     fn journal_rejects_fifo_without_blocking() {
         use std::ffi::CString;
