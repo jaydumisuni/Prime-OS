@@ -68,6 +68,19 @@ impl ComponentTransactionJournal {
     }
 
     pub fn read(path: &Path) -> Result<Self, ComponentJournalError> {
+        Self::read_with_post_read_hook(path, |_| Ok(()))
+    }
+
+    fn read_with_post_read_hook<F>(
+        path: &Path,
+        after_read: F,
+    ) -> Result<Self, ComponentJournalError>
+    where
+        F: FnOnce(&File) -> io::Result<()>,
+    {
+        // The hook is a deterministic test seam for filesystem races. The
+        // production entry point above supplies a no-op; it cannot change the
+        // descriptor or bytes being validated.
         // Open the final path component without following a symlink and without
         // blocking if an attacker swaps a regular journal for a FIFO between
         // path inspection and open. Validate the opened descriptor, not a
@@ -99,6 +112,7 @@ impl ComponentTransactionJournal {
         if bytes.len() > MAX_JOURNAL_BYTES {
             return Err(ComponentJournalError::TooLarge);
         }
+        after_read(&file)?;
         // Recheck the same open descriptor after the bounded read. A hard link
         // added after the initial fstat must not be accepted as single-link
         // evidence; pathname replacement cannot redirect this descriptor.
@@ -345,6 +359,22 @@ mod tests {
             ComponentTransactionJournal::read(&alias),
             Err(ComponentJournalError::UnsafePath)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_rejects_hard_link_added_after_read_before_post_read_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transaction.json");
+        let alias = dir.path().join("late-alias.json");
+        ComponentTransactionJournal::create(&path, plan()).unwrap();
+
+        let result = ComponentTransactionJournal::read_with_post_read_hook(&path, |_| {
+            fs::hard_link(&path, &alias)
+        });
+
+        assert!(matches!(result, Err(ComponentJournalError::UnsafePath)));
+        assert_eq!(fs::metadata(&path).unwrap().nlink(), 2);
     }
 
     #[test]
