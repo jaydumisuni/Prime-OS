@@ -22,6 +22,12 @@ jobs:
       - name: Check out exact candidate
         uses: actions/checkout@v4
 
+      - name: Install QEMU executable required by plan-validation tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y qemu-system-x86
+          test -x /usr/bin/qemu-system-x86_64
+
       - name: Install repository-pinned Rust toolchain
         run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
 
