@@ -10,6 +10,7 @@ use prime_contracts::valid_component_identifier;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
@@ -67,16 +68,30 @@ impl ComponentTransactionJournal {
     }
 
     pub fn read(path: &Path) -> Result<Self, ComponentJournalError> {
-        let metadata = fs::symlink_metadata(path).map_err(ComponentJournalError::Io)?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() {
+        // Open the final path component without following a symlink and without
+        // blocking if an attacker swaps a regular journal for a FIFO between
+        // path inspection and open. Validate the opened descriptor, not a
+        // separate pathname stat, before consuming bounded evidence.
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+        let file = match options.open(path) {
+            Ok(file) => file,
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(ComponentJournalError::UnsafePath);
+            }
+            Err(error) => return Err(ComponentJournalError::Io(error)),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
             return Err(ComponentJournalError::UnsafePath);
         }
         if metadata.len() > MAX_JOURNAL_BYTES as u64 {
             return Err(ComponentJournalError::TooLarge);
         }
-        // Bound the actual read as well as the metadata preflight: the file may
-        // grow between stat and read, and evidence ingestion must stay bounded.
-        let file = File::open(path)?;
+        // Bound the actual read as well as the descriptor-size preflight: the
+        // file may grow after fstat, and evidence ingestion must stay bounded.
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         Read::take(file, (MAX_JOURNAL_BYTES + 1) as u64).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_JOURNAL_BYTES {
@@ -304,6 +319,24 @@ mod tests {
             Err(ComponentJournalError::UnsafePath)
         ));
     }
+    #[cfg(unix)]
+    #[test]
+    fn journal_rejects_fifo_without_blocking() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transaction.pipe");
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        let created = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(created, 0);
+
+        assert!(matches!(
+            ComponentTransactionJournal::read(&path),
+            Err(ComponentJournalError::UnsafePath)
+        ));
+    }
+
     fn removal_plan() -> ComponentTransactionPlan {
         let installed = vec![InstalledComponent {
             component_id: "runtime.python".to_owned(),
