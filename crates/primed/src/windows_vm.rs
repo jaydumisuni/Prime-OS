@@ -86,8 +86,15 @@ pub struct VmProcessGuard {
 }
 
 impl VmProcessGuard {
-    /// Start an already-admitted plan. This is process control only, not guest
-    /// or Windows workload qualification; the launcher must revalidate input.
+    /// Build and validate the QEMU plan at the process boundary before spawn.
+    /// This is process control only, not guest or Windows workload qualification.
+    pub fn spawn_admitted(request: &VmPlanRequest) -> Result<Self, WindowsVmError> {
+        let plan = build_qemu_plan(request)?;
+        Ok(Self::spawn(&plan)?)
+    }
+
+    /// Start a prebuilt plan. Prefer `spawn_admitted` at production call sites
+    /// so executable, overlay, runtime and device authority are rechecked here.
     pub fn spawn(plan: &QemuPlan) -> io::Result<Self> {
         let child = Command::new(&plan.program)
             .args(&plan.args)

@@ -3449,3 +3449,23 @@ fn vm_process_guard_wait_timeout_observes_natural_exit() {
     assert!(status.success());
     assert!(guard.try_wait().unwrap().is_some());
 }
+
+#[test]
+fn vm_admitted_spawn_rejects_relative_qemu_path_before_process_creation() {
+    use primed::windows_vm::{VmPlanRequest, VmProcessGuard, WindowsVmError};
+    use std::path::PathBuf;
+
+    let request = VmPlanRequest {
+        qemu_binary: PathBuf::from("qemu-system-x86_64"),
+        overlay_image: PathBuf::from("/tmp/unused-overlay.qcow2"),
+        runtime_dir: PathBuf::from("/tmp/unused-runtime"),
+        memory_mib: 1024,
+        vcpus: 1,
+        usb_nodes: Vec::new(),
+    };
+
+    assert!(matches!(
+        VmProcessGuard::spawn_admitted(&request),
+        Err(WindowsVmError::InvalidPlan("QEMU path is not absolute"))
+    ));
+}
