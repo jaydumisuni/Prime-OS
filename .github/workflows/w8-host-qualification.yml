@@ -1,0 +1,41 @@
+name: Prime W8 host qualification
+
+on:
+  push:
+    branches:
+      - supervisor/shift-b-w8-serial-fifo-20261120
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prime-w8-host-qualification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-qualification:
+    name: W8 Linux-host software qualification
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@v4
+
+      - name: Install QEMU executable required by plan-validation tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y qemu-system-x86
+          test -x /usr/bin/qemu-system-x86_64
+
+      - name: Install repository-pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+
+      - name: Verify formatting
+        run: cargo +1.97.1 fmt --all -- --check
+
+      - name: Run W8 host-test Clippy
+        run: cargo +1.97.1 clippy --locked -p primed --test windows_vm -- -D warnings
+
+      - name: Run W8 host-test suite
+        run: cargo +1.97.1 test --locked -p primed --test windows_vm

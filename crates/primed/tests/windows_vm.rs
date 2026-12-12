@@ -981,6 +981,71 @@ fn qemu_plan_rejects_option_injection_through_runtime_paths() {
         .unwrap_err();
         assert!(error.to_string().contains("delimiter"), "{error}");
     }
+
+    // build_qemu_plan validates paths independently of vm_session_paths;
+    // every C1 control must be refused at this executable-plan boundary too.
+    for scalar in 0x80..=0x9f {
+        let unsafe_runtime = dir
+            .path()
+            .join(format!("runtime-c1-{}-spoof", char::from(scalar)));
+        fs::create_dir(&unsafe_runtime).unwrap();
+        let error = build_qemu_plan(&VmPlanRequest {
+            qemu_binary: "/usr/bin/qemu-system-x86_64".into(),
+            overlay_image: overlay.clone(),
+            runtime_dir: unsafe_runtime,
+            memory_mib: 2048,
+            vcpus: 2,
+            usb_nodes: vec![],
+        })
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("delimiter"),
+            "U+{scalar:04X}: {error}"
+        );
+    }
+
+    // Keep the executable-plan boundary aligned with vm_session_paths:
+    // Unicode noncharacters are valid Rust chars but must never enter a
+    // QEMU path field. Cover both runtime_dir and overlay_image independently.
+    let mut noncharacters: Vec<u32> = (0xFDD0..=0xFDEF).collect();
+    for plane in 0..=16 {
+        noncharacters.push(plane * 0x10000 + 0xFFFE);
+        noncharacters.push(plane * 0x10000 + 0xFFFF);
+    }
+    for scalar in noncharacters {
+        let ch = char::from_u32(scalar).expect("Unicode noncharacter is a scalar value");
+        let unsafe_runtime = dir.path().join(format!("runtime-nonchar-{ch}-spoof"));
+        fs::create_dir(&unsafe_runtime).unwrap();
+        let runtime_error = build_qemu_plan(&VmPlanRequest {
+            qemu_binary: "/usr/bin/qemu-system-x86_64".into(),
+            overlay_image: overlay.clone(),
+            runtime_dir: unsafe_runtime,
+            memory_mib: 2048,
+            vcpus: 2,
+            usb_nodes: vec![],
+        })
+        .unwrap_err();
+        assert!(
+            runtime_error.to_string().contains("delimiter"),
+            "runtime U+{scalar:04X}: {runtime_error}"
+        );
+
+        let unsafe_overlay = runtime.join(format!("overlay-nonchar-{ch}-spoof.qcow2"));
+        fs::write(&unsafe_overlay, b"overlay").unwrap();
+        let overlay_error = build_qemu_plan(&VmPlanRequest {
+            qemu_binary: "/usr/bin/qemu-system-x86_64".into(),
+            overlay_image: unsafe_overlay,
+            runtime_dir: runtime.clone(),
+            memory_mib: 2048,
+            vcpus: 2,
+            usb_nodes: vec![],
+        })
+        .unwrap_err();
+        assert!(
+            overlay_error.to_string().contains("delimiter"),
+            "overlay U+{scalar:04X}: {overlay_error}"
+        );
+    }
 }
 
 #[test]
@@ -2177,6 +2242,8 @@ fn w8_proof_session_root_rejects_qemu_option_delimiters() {
         "runtime\rspoof",
         "runtime\u{000b}spoof",
         "runtime\u{000c}spoof",
+        "runtime\u{0085}spoof",
+        "runtime\u{009b}spoof",
         "runtime\u{034f}spoof",
         "runtime\u{061c}spoof",
         "runtime\u{180e}spoof",
@@ -2199,12 +2266,28 @@ fn w8_proof_session_root_rejects_qemu_option_delimiters() {
         "runtime\u{e0020}spoof",
         "runtime\u{e007f}spoof",
         "runtime\u{e0100}spoof",
+        "runtime\u{fdd0}spoof",
+        "runtime\u{ffff}spoof",
+        "runtime\u{1fffe}spoof",
     ] {
         let root = dir.path().join(unsafe_name);
         private_runtime_dir(&root);
         assert!(
             vm_session_paths(&root, "app-001", "session-a").is_err(),
             "QEMU option delimiter accepted in root: {unsafe_name:?}"
+        );
+    }
+
+    // Cover the full Unicode C1 control block, not only selected examples.
+    // These scalars can be invisible or line-oriented in logs and must be
+    // rejected before the runtime root is admitted as QEMU path authority.
+    for scalar in 0x80..=0x9f {
+        let unsafe_name = format!("c1-runtime{}spoof", char::from(scalar));
+        let root = dir.path().join(&unsafe_name);
+        private_runtime_dir(&root);
+        assert!(
+            vm_session_paths(&root, "app-001", "session-a").is_err(),
+            "C1 control U+{scalar:04X} accepted in QEMU runtime root"
         );
     }
 }
@@ -3290,4 +3373,79 @@ fn runtime_observation_rejects_unrecognized_authority_fields() {
             "unexpected observation authority field {field} must fail closed"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn vm_process_guard_terminates_and_reaps_child_on_explicit_cleanup() {
+    use primed::windows_vm::{QemuPlan, VmProcessGuard};
+    use std::path::PathBuf;
+    let plan = QemuPlan {
+        program: PathBuf::from("/bin/sleep"),
+        args: vec!["30".to_owned()],
+    };
+    let mut guard = VmProcessGuard::spawn(&plan).unwrap();
+    let pid = guard.id();
+    let status = guard.terminate_and_reap().unwrap();
+    assert!(!status.success());
+    assert!(guard.try_wait().unwrap().is_some());
+    assert!(std::fs::read(format!("/proc/{pid}/stat")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn vm_process_guard_drop_kills_and_reaps_live_child() {
+    use primed::windows_vm::{QemuPlan, VmProcessGuard};
+    use std::path::PathBuf;
+    let plan = QemuPlan {
+        program: PathBuf::from("/bin/sleep"),
+        args: vec!["30".to_owned()],
+    };
+    let pid = {
+        let guard = VmProcessGuard::spawn(&plan).unwrap();
+        guard.id()
+    };
+    assert!(std::fs::read(format!("/proc/{pid}/stat")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn vm_process_guard_wait_timeout_preserves_child_ownership_for_cleanup() {
+    use primed::windows_vm::{QemuPlan, VmProcessGuard};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    let plan = QemuPlan {
+        program: PathBuf::from("/bin/sleep"),
+        args: vec!["30".to_owned()],
+    };
+    let mut guard = VmProcessGuard::spawn(&plan).unwrap();
+    let pid = guard.id();
+
+    assert!(guard
+        .wait_timeout(Duration::from_millis(20))
+        .unwrap()
+        .is_none());
+    assert!(std::fs::read(format!("/proc/{pid}/stat")).is_ok());
+    let status = guard.terminate_and_reap().unwrap();
+    assert!(!status.success());
+    assert!(guard.try_wait().unwrap().is_some());
+    assert!(std::fs::read(format!("/proc/{pid}/stat")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn vm_process_guard_wait_timeout_observes_natural_exit() {
+    use primed::windows_vm::{QemuPlan, VmProcessGuard};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    let plan = QemuPlan {
+        program: PathBuf::from("/bin/true"),
+        args: vec![],
+    };
+    let mut guard = VmProcessGuard::spawn(&plan).unwrap();
+    let status = guard.wait_timeout(Duration::from_secs(2)).unwrap().unwrap();
+    assert!(status.success());
+    assert!(guard.try_wait().unwrap().is_some());
 }

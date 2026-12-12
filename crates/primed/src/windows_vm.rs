@@ -9,6 +9,9 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 pub const WINDOWS_VM_GUEST_SCHEMA: &str = "prime.windows-vm-guest.v1";
@@ -73,6 +76,73 @@ pub struct VmPlanRequest {
 pub struct QemuPlan {
     pub program: PathBuf,
     pub args: Vec<String>,
+}
+
+/// Owns a QEMU child until it has been observed exited or explicitly reaped.
+/// Dropping a live guard kills and waits for the child on early-return paths.
+#[derive(Debug)]
+pub struct VmProcessGuard {
+    child: Child,
+}
+
+impl VmProcessGuard {
+    /// Start an already-admitted plan. This is process control only, not guest
+    /// or Windows workload qualification; the launcher must revalidate input.
+    pub fn spawn(plan: &QemuPlan) -> io::Result<Self> {
+        let child = Command::new(&plan.program)
+            .args(&plan.args)
+            .stdin(Stdio::null())
+            .spawn()?;
+        Ok(Self { child })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// Wait for a bounded interval without surrendering child ownership.
+    /// `None` means the deadline elapsed; the guard still owns the live child,
+    /// so callers must terminate/reap it or let Drop perform cleanup.
+    pub fn wait_timeout(
+        &mut self,
+        timeout: Duration,
+    ) -> io::Result<Option<std::process::ExitStatus>> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(Some(status));
+            }
+            if started.elapsed() >= timeout {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Terminate and synchronously reap this VM child. Repeated calls are safe.
+    pub fn terminate_and_reap(&mut self) -> io::Result<std::process::ExitStatus> {
+        if self.child.try_wait()?.is_none() {
+            match self.child.kill() {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.child.wait()
+    }
+}
+
+impl Drop for VmProcessGuard {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,7 +304,13 @@ pub fn vm_session_paths(
             .any(|byte| byte == b',' || byte.is_ascii_control())
             || value
                 .chars()
-                .any(|ch| matches!(ch, '\u{034f}' | '\u{061c}' | '\u{180e}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{200e}' | '\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}'))
+                .any(|ch| {
+                    let scalar = ch as u32;
+                    (0x80..=0x9F).contains(&scalar)
+                        || (0xFDD0..=0xFDEF).contains(&scalar)
+                        || (scalar & 0xFFFE) == 0xFFFE
+                        || matches!(ch, '\u{034f}' | '\u{061c}' | '\u{180e}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{200e}' | '\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
+                })
     }) {
         return Err(WindowsVmError::InvalidPlan(
             "session root contains QEMU option delimiters",
@@ -1154,7 +1230,11 @@ pub fn build_qemu_plan(request: &VmPlanRequest) -> Result<QemuPlan, WindowsVmErr
                     .bytes()
                     .any(|byte| byte == b',' || byte.is_ascii_control())
                     || value.chars().any(|ch| {
-                        matches!(ch, '\u{034f}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
+                        let scalar = ch as u32;
+                        (0x80..=0x9F).contains(&scalar)
+                            || (0xFDD0..=0xFDEF).contains(&scalar)
+                            || (scalar & 0xFFFE) == 0xFFFE
+                            || matches!(ch, '\u{034f}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
                     })
             })
         })
