@@ -9,12 +9,13 @@ use crate::component_package::{
 use prime_contracts::valid_component_identifier;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 const JOURNAL_SCHEMA: &str = "prime.component-transaction-journal.v1";
+const MAX_JOURNAL_BYTES: usize = 4 * 1024 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,8 @@ pub enum ComponentJournalError {
     InvalidHistory,
     #[error("component transaction state transition is invalid")]
     InvalidTransition,
+    #[error("component journal exceeds the 4 MiB evidence bound")]
+    TooLarge,
     #[error("component journal already exists")]
     AlreadyExists,
 }
@@ -68,7 +71,18 @@ impl ComponentTransactionJournal {
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err(ComponentJournalError::UnsafePath);
         }
-        let journal: Self = serde_json::from_slice(&fs::read(path)?)?;
+        if metadata.len() > MAX_JOURNAL_BYTES as u64 {
+            return Err(ComponentJournalError::TooLarge);
+        }
+        // Bound the actual read as well as the metadata preflight: the file may
+        // grow between stat and read, and evidence ingestion must stay bounded.
+        let mut file = File::open(path)?;
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        Read::take(file, (MAX_JOURNAL_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_JOURNAL_BYTES {
+            return Err(ComponentJournalError::TooLarge);
+        }
+        let journal: Self = serde_json::from_slice(&bytes)?;
         journal.validate()?;
         Ok(journal)
     }
@@ -108,7 +122,7 @@ impl ComponentTransactionJournal {
     }
 
     fn write_new(&self, path: &Path) -> Result<(), ComponentJournalError> {
-        let bytes = serde_json::to_vec_pretty(self)?;
+        let bytes = serialize_bounded(self)?;
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -123,7 +137,7 @@ impl ComponentTransactionJournal {
             ".component-journal-{}-{nonce}.tmp",
             std::process::id()
         ));
-        let bytes = serde_json::to_vec_pretty(self)?;
+        let bytes = serialize_bounded(self)?;
         let result = (|| {
             let mut file = OpenOptions::new()
                 .write(true)
@@ -140,6 +154,16 @@ impl ComponentTransactionJournal {
         }
         result.map_err(ComponentJournalError::Io)
     }
+}
+
+fn serialize_bounded(
+    journal: &ComponentTransactionJournal,
+) -> Result<Vec<u8>, ComponentJournalError> {
+    let bytes = serde_json::to_vec_pretty(journal)?;
+    if bytes.len() > MAX_JOURNAL_BYTES {
+        return Err(ComponentJournalError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 fn validate_plan(plan: &ComponentTransactionPlan) -> Result<(), ComponentJournalError> {
@@ -234,6 +258,19 @@ mod tests {
         let recovered = ComponentTransactionJournal::advance(&path, State::RolledBack).unwrap();
         assert!(recovered.states.last().unwrap().is_success());
         assert_eq!(ComponentTransactionJournal::read(&path).unwrap(), recovered);
+    }
+
+    #[test]
+    fn journal_rejects_oversized_evidence_before_unbounded_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oversized-transaction.json");
+        let file = File::create(&path).unwrap();
+        file.set_len((MAX_JOURNAL_BYTES + 1) as u64).unwrap();
+
+        assert!(matches!(
+            ComponentTransactionJournal::read(&path),
+            Err(ComponentJournalError::TooLarge)
+        ));
     }
 
     #[test]
