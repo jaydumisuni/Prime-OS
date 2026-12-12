@@ -3407,3 +3407,45 @@ fn vm_process_guard_drop_kills_and_reaps_live_child() {
     };
     assert!(std::fs::read(format!("/proc/{pid}/stat")).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn vm_process_guard_wait_timeout_preserves_child_ownership_for_cleanup() {
+    use primed::windows_vm::{QemuPlan, VmProcessGuard};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    let plan = QemuPlan {
+        program: PathBuf::from("/bin/sleep"),
+        args: vec!["30".to_owned()],
+    };
+    let mut guard = VmProcessGuard::spawn(&plan).unwrap();
+    let pid = guard.id();
+
+    assert!(guard
+        .wait_timeout(Duration::from_millis(20))
+        .unwrap()
+        .is_none());
+    assert!(std::fs::read(format!("/proc/{pid}/stat")).is_ok());
+    let status = guard.terminate_and_reap().unwrap();
+    assert!(!status.success());
+    assert!(guard.try_wait().unwrap().is_some());
+    assert!(std::fs::read(format!("/proc/{pid}/stat")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn vm_process_guard_wait_timeout_observes_natural_exit() {
+    use primed::windows_vm::{QemuPlan, VmProcessGuard};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    let plan = QemuPlan {
+        program: PathBuf::from("/bin/true"),
+        args: vec![],
+    };
+    let mut guard = VmProcessGuard::spawn(&plan).unwrap();
+    let status = guard.wait_timeout(Duration::from_secs(2)).unwrap().unwrap();
+    assert!(status.success());
+    assert!(guard.try_wait().unwrap().is_some());
+}
