@@ -105,6 +105,10 @@ impl ComponentTransactionState {
                 // durable failure/recovery log evidence.
                 !reason.trim().is_empty()
                     && reason.trim() == reason
+                    // Recovery evidence is diagnostic, not an arbitrary payload.
+                    // Bound each state reason so an in-memory transition cannot
+                    // allocate an oversized journal before the 4 MiB file guard.
+                    && reason.len() <= 4096
                     && !reason.chars().any(|c| {
                         c.is_control()
                             || (c.is_whitespace() && c != ' ')
@@ -1743,6 +1747,19 @@ mod tests {
                 "format control accepted in prior failure reason: {point:x}"
             );
         }
+    }
+
+    #[test]
+    fn transaction_reasons_are_bounded_for_durable_recovery_evidence() {
+        let oversized = "x".repeat(4097);
+        assert!(ComponentTransactionState::Applying
+            .advance(ComponentTransactionState::Failed { reason: oversized })
+            .is_err());
+        assert!(ComponentTransactionState::Applying
+            .advance(ComponentTransactionState::Failed {
+                reason: "bounded failure".into()
+            })
+            .is_ok());
     }
 
     #[test]
