@@ -95,9 +95,16 @@ impl ComponentTransactionJournal {
         // Bound the actual read as well as the descriptor-size preflight: the
         // file may grow after fstat, and evidence ingestion must stay bounded.
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        Read::take(file, (MAX_JOURNAL_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+        Read::take(&file, (MAX_JOURNAL_BYTES + 1) as u64).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_JOURNAL_BYTES {
             return Err(ComponentJournalError::TooLarge);
+        }
+        // Recheck the same open descriptor after the bounded read. A hard link
+        // added after the initial fstat must not be accepted as single-link
+        // evidence; pathname replacement cannot redirect this descriptor.
+        let post_read_metadata = file.metadata()?;
+        if !post_read_metadata.is_file() || post_read_metadata.nlink() != 1 {
+            return Err(ComponentJournalError::UnsafePath);
         }
         let journal: Self = serde_json::from_slice(&bytes)?;
         journal.validate()?;
