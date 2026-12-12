@@ -63,7 +63,7 @@ impl ComponentTransactionJournal {
             states: vec![ComponentTransactionState::Planned],
         };
         journal.write_new(path)?;
-        Ok(journal)
+        Self::readback(path, &journal)
     }
 
     pub fn read(path: &Path) -> Result<Self, ComponentJournalError> {
@@ -102,7 +102,18 @@ impl ComponentTransactionJournal {
             .map_err(|_| ComponentJournalError::InvalidTransition)?;
         journal.states.push(accepted);
         journal.replace_atomically(path)?;
-        Ok(journal)
+        Self::readback(path, &journal)
+    }
+
+    // A successful fsync/rename is necessary but the caller also needs an
+    // exact persisted-state readback before treating the journal operation as
+    // complete. Keep the read bounded and validate the decoded history again.
+    fn readback(path: &Path, expected: &Self) -> Result<Self, ComponentJournalError> {
+        let persisted = Self::read(path)?;
+        if &persisted != expected {
+            return Err(ComponentJournalError::InvalidHistory);
+        }
+        Ok(persisted)
     }
 
     fn validate(&self) -> Result<(), ComponentJournalError> {
