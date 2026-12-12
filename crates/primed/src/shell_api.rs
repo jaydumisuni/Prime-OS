@@ -83,6 +83,14 @@ pub fn launch_selected(
             "selected Application Profile is revoked",
         ));
     }
+    // W8 admission is not yet connected to this production Shell dispatcher.
+    // Never route a profile that explicitly requires a VM through the Wine
+    // Personality branch while the admitted VM lifecycle is not wired here.
+    if profile.compatibility.state == MechanicalCompatibilityState::RequiresVm {
+        return Err(ShellApiError::InvalidRequest(
+            "Windows VM fallback is not yet connected to the production Shell dispatcher",
+        ));
+    }
     let artifact_path = artifact_path(&state.state_dir, &profile)?;
     let inspection = exec::inspect(&artifact_path, &state.host.host_arch)?;
     if inspection.artifact_identity != profile.artifact.identity {
@@ -702,6 +710,30 @@ mod tests {
             started_at: "2026-09-10T00:00:00Z".to_owned(),
         };
 
+        let mut vm_profile = profile.clone();
+        vm_profile.profile_revision = 2;
+        vm_profile.compatibility.state = MechanicalCompatibilityState::RequiresVm;
+        let vm_profile = registry::seal_profile(vm_profile).expect("seal VM-required profile");
+        registry::store_profile_revision(root.path(), &vm_profile).expect("store VM profile");
+        registry::select_profile_revision(root.path(), application_id, 2)
+            .expect("select VM profile");
+        let vm_error = launch_selected(
+            &state,
+            &ShellLaunchRequest {
+                schema: SHELL_LAUNCH_REQUEST_SCHEMA.to_owned(),
+                application_id,
+            },
+        )
+        .expect_err("VM-required profile must not fall through to Wine");
+        assert!(matches!(
+            vm_error,
+            ShellApiError::InvalidRequest(
+                "Windows VM fallback is not yet connected to the production Shell dispatcher"
+            )
+        ));
+
+        registry::select_profile_revision(root.path(), application_id, 1)
+            .expect("restore Windows Personality profile");
         let evidence = launch_selected(
             &state,
             &ShellLaunchRequest {
