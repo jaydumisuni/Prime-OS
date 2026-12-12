@@ -151,10 +151,16 @@ fn validate_plan(plan: &ComponentTransactionPlan) -> Result<(), ComponentJournal
                     .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         })
     };
-    if !valid_component_identifier(&plan.component_id)
-        || plan.target_revision == 0
-        || !digest_ok(&plan.target_package_digest)
-    {
+    // Removal plans intentionally use the canonical empty target sentinel:
+    // no package revision/digest remains active after removal. All other
+    // transaction kinds must identify a concrete positive revision and digest.
+    let target_is_valid = match &plan.kind {
+        ComponentTransactionKind::Remove { .. } => {
+            plan.target_revision == 0 && plan.target_package_digest.is_empty()
+        }
+        _ => plan.target_revision > 0 && digest_ok(&plan.target_package_digest),
+    };
+    if !valid_component_identifier(&plan.component_id) || !target_is_valid {
         return Err(ComponentJournalError::InvalidHistory);
     }
     let previous = match &plan.kind {
@@ -188,7 +194,10 @@ fn sync_parent(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component_package::{ComponentTransactionKind, ComponentTransactionState as State};
+    use crate::component_package::{
+        plan_component_removal, ComponentTransactionKind, ComponentTransactionState as State,
+        InstalledComponent,
+    };
 
     fn plan() -> ComponentTransactionPlan {
         ComponentTransactionPlan {
@@ -243,6 +252,55 @@ mod tests {
         assert!(matches!(
             ComponentTransactionJournal::read(&link),
             Err(ComponentJournalError::UnsafePath)
+        ));
+    }
+    fn removal_plan() -> ComponentTransactionPlan {
+        let installed = vec![InstalledComponent {
+            component_id: "runtime.python".to_owned(),
+            revision: 2,
+            package_digest: format!("sha256:{}", "c".repeat(64)),
+        }];
+        plan_component_removal("runtime.python", &installed).unwrap()
+    }
+
+    #[test]
+    fn journal_accepts_and_records_a_valid_remove_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remove-transaction.json");
+        let plan = removal_plan();
+        assert_eq!(plan.target_revision, 0);
+        assert!(plan.target_package_digest.is_empty());
+
+        ComponentTransactionJournal::create(&path, plan).unwrap();
+        ComponentTransactionJournal::advance(&path, State::Applying).unwrap();
+        let applied = ComponentTransactionJournal::advance(&path, State::Applied).unwrap();
+
+        assert_eq!(applied.states.last(), Some(&State::Applied));
+        assert!(ComponentTransactionJournal::read(&path)
+            .unwrap()
+            .states
+            .last()
+            .unwrap()
+            .is_success());
+    }
+
+    #[test]
+    fn journal_rejects_noncanonical_remove_target_sentinels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invalid-remove.json");
+
+        let mut invalid_revision = removal_plan();
+        invalid_revision.target_revision = 1;
+        assert!(matches!(
+            ComponentTransactionJournal::create(&path, invalid_revision),
+            Err(ComponentJournalError::InvalidHistory)
+        ));
+
+        let mut invalid_digest = removal_plan();
+        invalid_digest.target_package_digest = format!("sha256:{}", "d".repeat(64));
+        assert!(matches!(
+            ComponentTransactionJournal::create(&path, invalid_digest),
+            Err(ComponentJournalError::InvalidHistory)
         ));
     }
 }
