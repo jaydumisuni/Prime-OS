@@ -36,7 +36,7 @@ pub struct VerifiedComponentPackage {
     pub publisher_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComponentTransactionKind {
     Install,
     Update {
@@ -53,7 +53,7 @@ pub enum ComponentTransactionKind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ComponentTransactionPlan {
     pub component_id: String,
     pub target_revision: u64,
@@ -61,7 +61,7 @@ pub struct ComponentTransactionPlan {
     pub kind: ComponentTransactionKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComponentTransactionState {
     Planned,
     Applying,
