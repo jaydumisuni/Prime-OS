@@ -316,30 +316,45 @@ Prime contracts carry both `host_arch` and `workload_arch` from day one.
 
 ---
 
-## P6 — Darwin local compatibility
+## P6 — Darwin/macOS compatibility integration
 
-Research/local-execution phase.
+**Architecture decision:** `ADAPT` a multi-backend Apple/Darwin family; do not build a second monolithic compatibility stack.
 
-Allowed disposition:
+Backend roles:
 
-`ADOPT / ADAPT / DEFER / REMOTE-OFFICIAL / NOT-VIABLE / REJECT`
+- **Apple Personality candidate:** `tiann/iDroid` / `ikernel`-informed Mach/BSD/IOKit compatibility for lightweight/local Apple userspace execution where qualified.
+- **Hosted XNU candidate:** `AFK-surf/xnulinux`-informed real-XNU route for full macOS compatibility where the host satisfies its ARM64/PAuth/4K-page/resource requirements.
+- **Remote/official Provider:** fallback when local execution is unsupported or unqualified.
 
-Local Darwin compatibility does not block macOS development capability through suitable Providers, and is separate from Prime's earlier read-only Apple-filesystem support.
+X-Ray/Hardware Graph + PHI establish host capability/resource truth; Prime Exec chooses only an available qualified route. All Apple runtimes remain optional and dormant when unused.
+
+**P6 is architecture-closed, not implementation-complete.** Exit still requires Prime-host macOS execution proof, resource/lifecycle/rollback evidence, representative application proof, negative unsupported-host proof, and licensing/distribution review. macOS development through suitable Providers remains independent.
+
+See `docs/PRIME_APPLE_COMPATIBILITY_ARCHITECTURE_2026-12-15.md`.
 
 ---
 
-## P7 — iOS local compatibility
+## P7 — iOS-family compatibility integration
 
-Initial focus:
+P7 shares the Apple Personality substrate rather than inventing a separate iOS kernel/runtime architecture.
 
-- IPA understanding;
+Additional exact-device role:
+
+- **Virtual Apple Device Provider:** TTG Virtual Hardware Lab supplies the device/boot/restore/USB/APFS/firmware evidence lane. Its local evidence includes a genuine iOS 14.0 iPhone 11 path through Hello, Setup Assistant, lock screen, touch, Home/SpringBoard UI and Settings launch; its later iOS 18.5 work has progressed through Darwin/launchd and dyld/APFS/Cryptex integration.
+
+Initial Prime-facing obligations remain:
+
+- IPA/Mach-O understanding;
 - architecture inspection;
-- entitlements;
-- signing metadata;
+- entitlements/signing/trust metadata;
 - framework analysis;
-- development integration.
+- Apple Personality routing;
+- exact-device Provider routing;
+- lifecycle/resource integration;
+- development integration;
+- honest unavailable/fallback behavior.
 
-Local arbitrary IPA execution remains evidence-dependent and is not required for iOS development workflows through suitable Providers.
+**P7 is architecture-closed, not implementation-complete.** The Lab evidence and iDroid donor prove viable mechanisms; they do not automatically prove arbitrary encrypted App Store IPA execution, complete iPhone hardware fidelity, or a production Prime release.
 
 ---
 
