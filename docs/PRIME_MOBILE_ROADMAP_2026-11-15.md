@@ -120,9 +120,11 @@ Driver trust follows Prime Master Plan: upstream trusted, verified vendor, contr
 
 ### Optional capabilities by installation and actual qualification
 
-Developer tools, terminal, Prime Manager, D-XQT deterministic event runtime, Colibri inference engine and separate model files, Android app/personality provider, compatibility translators, web/API hosting, storage/developer container/VM provider if supported, device-repair tool/provider, Oracle remote client, hosted model adapters and future third-party components.
+Developer tools, terminal, Prime Manager, D-XQT deterministic event runtime, Colibri inference engine and separate model files, Android app/personality provider, **Apple/Darwin compatibility providers**, compatibility translators, web/API hosting, storage/developer container/VM provider if supported, device-repair tool/provider, Oracle remote client, hosted model adapters and future third-party components.
 
-Normal phone use does NOT require Colibri, Hunter, an AI model, cloud subscription, vendor repair toolkit, Android compatibility personality, desktop VM, remote Athena/KRATOS, Node/Python workers or extra user-visible Store. Do not bring up heavyweight components at boot merely because supported.
+Apple/Darwin compatibility follows the shared Prime P6/P7 architecture in `docs/PRIME_APPLE_COMPATIBILITY_ARCHITECTURE_2026-12-15.md`: an optional Apple Personality is the preferred lightweight/local route; Hosted XNU is a separate heavier route only on qualified hardware; exact-device Apple boot/restore/firmware work belongs to the Virtual Apple Device Provider; remote/official Provider remains the fallback. Prime Mobile does not create a separate Apple stack.
+
+Normal phone use does NOT require Colibri, Hunter, an AI model, cloud subscription, vendor repair toolkit, Android compatibility personality, Apple compatibility runtime, Hosted XNU, desktop VM, remote Athena/KRATOS, Node/Python workers or extra user-visible Store. Do not bring up heavyweight components at boot merely because supported.
 
 ## PHI on Desktop + Mobile: one mechanism, hardware-specific policies
 
@@ -307,10 +309,24 @@ Exit: per-transport functional proof of real USB data, real remote authenticatio
 
 ### MOB-7 — Application ecosystem and optional compatibility
 
-**Goal:** allow third-party development, native applications and qualified additional platforms.
+**Goal:** allow third-party development, native applications and qualified additional platforms without turning Prime Mobile into Android, iOS or another guest OS.
 
-Tasks: signed/capability-scoped component installation, native ARM64 app developer SDK, install/update/remove rollback, catalog/Store client later under shared Prime P2/P3 component authority, reproducible builds/signing. Work on Android APK support only as an optional *application compatibility runtime* with proven Binder/ART/vendor facilities (P4B donor). iOS/macOS/Windows user apps use actual local qualification, distinct translation/personality or authorized remote Provider; recognizing IPA/PE is not evidence that it runs. Distribute optional D-XQT, Colibri and model weight packs only on user request. Preserve normal-user profile without dev tooling.
-Exit: ordinary independent apps install/run/uninstall with evidence, app permissions, negative compatibility tests, no unsupported cross-platform marketing.
+Tasks: signed/capability-scoped component installation, native ARM64 app developer SDK, install/update/remove rollback, catalog/Store client later under shared Prime P2/P3 component authority, reproducible builds/signing. Work on Android APK support only as an optional *application compatibility runtime* with proven Binder/ART/vendor facilities (P4B donor).
+
+For Apple-family workloads, consume the shared P6/P7 architecture rather than creating a Mobile-only runtime:
+
+- **Apple Personality** is the preferred local route for qualified ARM64 iOS/iPadOS/watchOS userspace and compatible macOS workloads. Prime Mobile must prove the actual host CPU/ISA/page-size/kernel/GPU/memory requirements before advertising the route.
+- **Hosted XNU** is an optional heavier backend for fuller macOS/XNU semantics. It is not a default Mobile service and must remain unavailable when the handset cannot satisfy its real host/resource envelope.
+- **Virtual Apple Device Provider** routes exact iPhone boot/restore/DFU/Recovery/USB/APFS/firmware experiments to TTG Virtual Hardware Lab-style machinery instead of bloating the Apple Personality with fake device emulation.
+- **Remote/official Provider** remains the truthful fallback when local execution is unsupported, unqualified or inappropriate.
+
+X-Ray/Prime Hardware Graph supplies observed hardware truth; PHI evaluates resource suitability; Prime Exec identifies Mach-O/`.app`/IPA architecture and selects only an installed, healthy, qualified backend. Recognition is never execution proof. Apple compatibility packages remain optional and dormant when unused.
+
+The existing TTG Virtual Hardware Lab evidence — including the genuine iOS 14 virtual iPhone path through Hello, Setup Assistant, touch, Home/SpringBoard UI and Settings, plus the later iOS 18.5 Darwin/launchd/APFS/Cryptex line — is donor/provider evidence for Mobile compatibility work, not proof that the SM-A145P or any other physical Prime Mobile handset can already run iOS/macOS workloads.
+
+Windows user apps similarly require actual local qualification, a distinct personality/translation route, or an authorized remote Provider. Distribute optional D-XQT, Colibri and model weight packs only on user request. Preserve the normal-user profile without development or compatibility runtimes.
+
+Exit: ordinary independent apps install/run/uninstall with evidence; Apple and Android compatibility routes each have positive, negative, lifecycle, resource and unavailable-host proof; app permissions and rollback are demonstrated; no unsupported cross-platform marketing.
 
 ### MOB-8 — Device enablement SDK and multi-device expansion
 
@@ -338,7 +354,7 @@ Exit: independently reviewed exact-head source, hardware/feature evidence, recov
 
 ## Roadmap dependencies and immediate first bounded next task
 
-PHI-0 design inventory and MOB-0 architecture may begin on paper now and should cross-reference rather than reimplement each other. MOB-1 ARM64 emulator should use frozen compatible Prime Core APIs. MOB-2 physical boot is gated by owner authorization/restore path. MOB-3 is a prerequisite for normal phone/daily-driver claim. MOB-6 and MOB-7 optional tools depend on stable enough system support and can be developed in simulation without making MOB-3 pass. MOB-8 creates qualified port scalability; MOB-9 makes a public release. Desktop ongoing P1 known-good and W8 guest/Windows certification should not be disturbed by Mobile planning.
+PHI-0 design inventory and MOB-0 architecture may begin on paper now and should cross-reference rather than reimplement each other. MOB-1 ARM64 emulator should use frozen compatible Prime Core APIs. MOB-2 physical boot is gated by owner authorization/restore path. MOB-3 is a prerequisite for normal phone/daily-driver claim. MOB-6 and MOB-7 optional tools depend on stable enough system support and can be developed in simulation without making MOB-3 pass. MOB-7 Apple-family work consumes the shared P6/P7 Apple architecture; it does not create a second Mobile Apple runtime or make Apple compatibility a MOB-3 phone-essential requirement. MOB-8 creates qualified port scalability; MOB-9 makes a public release. Desktop ongoing P1 known-good and W8 guest/Windows certification should not be disturbed by Mobile planning.
 
 **First task after this roadmap (not started here):** recover Galaxy A14 SM-A145P current physical stock/boot/firmware evidence read-only, select a plausible kernel/driver/HAL route, and freeze a device bring-up/recovery plan; in parallel qualify ARM64 virtual Prime Core. There is no authorization to flash, unlock, wipe, factory-reset or replace the daily-driver OS from this document.
 
