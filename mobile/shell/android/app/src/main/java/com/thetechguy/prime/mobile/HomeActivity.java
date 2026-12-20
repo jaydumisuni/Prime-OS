@@ -199,14 +199,19 @@ public final class HomeActivity extends Activity {
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(53));
         rowParams.topMargin = dp(10);
         center.addView(secondary, rowParams);
+        TextView files = action("Files", false, this::openFiles);
         TextView internet = action("Internet", false, this::openInternet);
         TextView settings = action("Settings", false, this::openSettings);
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, -1, 1f);
-        lp1.rightMargin = dp(5);
-        secondary.addView(internet, lp1);
+        lp1.rightMargin = dp(4);
+        secondary.addView(files, lp1);
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, -1, 1f);
-        lp2.leftMargin = dp(5);
-        secondary.addView(settings, lp2);
+        lp2.leftMargin = dp(2);
+        lp2.rightMargin = dp(2);
+        secondary.addView(internet, lp2);
+        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(0, -1, 1f);
+        lp3.leftMargin = dp(4);
+        secondary.addView(settings, lp3);
 
         stateLabel = label("Reading device status…", 12, MUTED, false);
         stateLabel.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -381,6 +386,14 @@ public final class HomeActivity extends Activity {
             showApps(false);
         } catch (RuntimeException e) {
             Toast.makeText(this, "Unable to open " + entry.label, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openFiles() {
+        try {
+            startActivity(new Intent(this, FilesActivity.class));
+        } catch (RuntimeException error) {
+            Toast.makeText(this, "Prime Files unavailable", Toast.LENGTH_SHORT).show();
         }
     }
 
