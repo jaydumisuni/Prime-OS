@@ -47,7 +47,10 @@ class PlatformIntegrationTests(unittest.TestCase):
         core = (AOSP / "sepolicy/system_ext/private/prime_mobile_core.te").read_text()
         self.assertIn("init_daemon_domain(prime_mobile_core)", core)
         self.assertIn("allow init prime_mobile_core:unix_stream_socket listen;", core)
-        self.assertIn("prime_mobile_core_socket", core)
+        self.assertIn(
+            "type prime_mobile_core_socket, file_type, coredomain_socket, mlstrustedobject;",
+            core,
+        )
         file_contexts = (AOSP / "sepolicy/system_ext/private/file_contexts").read_text()
         self.assertIn("/dev/socket/prime_mobile_core", file_contexts)
         self.assertIn("u:object_r:prime_mobile_core_socket:s0", file_contexts)
@@ -74,6 +77,7 @@ class PlatformIntegrationTests(unittest.TestCase):
         self.assertIn("(dontaudit init prime_mobile_core (process (noatsecure)))", cil)
         self.assertIn("(allow init prime_mobile_core (unix_stream_socket (listen)))", cil)
         self.assertIn("(allow prime_mobile_shell prime_mobile_core_socket (sock_file (write)))", cil)
+        self.assertIn("(typeattributeset mlstrustedobject (prime_mobile_core_socket))", cil)
         self.assertIn("(typeattributeset untrusted_app_all (prime_mobile_shell))", cil)
         self.assertNotIn("(allow untrusted_app_all prime_mobile_core_socket", cil)
         self.assertNotIn("(allow untrusted_app_all prime_mobile_core ", cil)

@@ -24,6 +24,7 @@
 (typeattributeset exec_type (prime_mobile_core_exec))
 (typeattributeset system_file_type (prime_mobile_core_exec))
 (typeattributeset coredomain_socket (prime_mobile_core_socket))
+(typeattributeset mlstrustedobject (prime_mobile_core_socket))
 
 (allow init prime_mobile_core_exec (file (read getattr map execute open)))
 (allow init prime_mobile_core (process (transition)))
