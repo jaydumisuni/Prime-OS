@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           gradle -p mobile/shell/android --no-daemon --stacktrace :app:assembleDebug :app:testDebugUnitTest
-      - name: Verify HOME activity and no broad app permission
+      - name: Verify HOME + Prime Files activities and scoped storage boundary
         run: |
           set -euo pipefail
           APK=mobile/shell/android/app/build/outputs/apk/debug/app-debug.apk
@@ -40,7 +40,16 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree "$APK" AndroidManifest.xml > shell-manifest-tree.txt
           grep -q "package: name='com.thetechguy.prime.mobile'" shell-aapt-badging.txt
           grep -q 'android.intent.category.HOME' shell-manifest-tree.txt
+          grep -q 'com.thetechguy.prime.mobile.FilesActivity' shell-manifest-tree.txt
           ! grep -q 'android.permission.QUERY_ALL_PACKAGES' shell-manifest-tree.txt
+          ! grep -q 'android.permission.MANAGE_EXTERNAL_STORAGE' shell-manifest-tree.txt
+          ! grep -q 'android.permission.READ_EXTERNAL_STORAGE' shell-manifest-tree.txt
+          ! grep -q 'android.permission.WRITE_EXTERNAL_STORAGE' shell-manifest-tree.txt
+          grep -q 'Intent.ACTION_OPEN_DOCUMENT_TREE' mobile/shell/android/app/src/main/java/com/thetechguy/prime/mobile/FilesActivity.java
+          grep -q 'takePersistableUriPermission' mobile/shell/android/app/src/main/java/com/thetechguy/prime/mobile/FilesActivity.java
+          grep -q 'DocumentsContract.createDocument' mobile/shell/android/app/src/main/java/com/thetechguy/prime/mobile/AndroidDocumentStore.java
+          grep -q 'DocumentsContract.renameDocument' mobile/shell/android/app/src/main/java/com/thetechguy/prime/mobile/AndroidDocumentStore.java
+          grep -q 'DocumentsContract.deleteDocument' mobile/shell/android/app/src/main/java/com/thetechguy/prime/mobile/AndroidDocumentStore.java
           sha256sum "$APK" > shell-apk-sha256.txt
           python3 - <<'PY'
           from pathlib import Path
