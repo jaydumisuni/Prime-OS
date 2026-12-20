@@ -405,6 +405,7 @@ public final class FilesActivity extends Activity {
             return;
         }
         promptName(folder ? "New folder" : "New file",
+                "",
                 folder ? "Folder name" : "File name",
                 name -> performCreate(folder, name));
     }
@@ -429,7 +430,7 @@ public final class FilesActivity extends Activity {
     }
 
     private void promptRename(MobileFileCatalog.Entry entry) {
-        promptName("Rename", entry.name, name -> {
+        promptName("Rename", entry.name, "Name", name -> {
             if (!MobileFileCatalog.validDisplayName(name)) {
                 showError("Use a normal file name without path separators.");
                 return;
@@ -452,10 +453,12 @@ public final class FilesActivity extends Activity {
         void run(String name);
     }
 
-    private void promptName(String title, String initial, NameAction action) {
+    private void promptName(
+            String title, String initial, String hint, NameAction action) {
         EditText field = new EditText(this);
         field.setSingleLine(true);
-        field.setText(initial != null && !initial.equals(title) ? initial : "");
+        field.setHint(hint);
+        field.setText(initial == null ? "" : initial);
         field.setSelectAllOnFocus(true);
 
         int pad = dp(18);
