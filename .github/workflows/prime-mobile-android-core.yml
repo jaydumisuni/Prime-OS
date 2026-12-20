@@ -4,6 +4,7 @@ on:
     branches: [work/prime-mobile-shell-android-20261116, work/prime-mobile-integration-20261220]
     paths:
       - 'mobile/core-android/**'
+      - 'mobile/rom/aosp/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/prime-mobile-android-core.yml'

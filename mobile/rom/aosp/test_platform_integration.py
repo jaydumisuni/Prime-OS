@@ -45,6 +45,8 @@ class PlatformIntegrationTests(unittest.TestCase):
     def test_lab_cil_has_no_broad_untrusted_app_grant(self):
         cil = (AOSP / "lab/system_ext_prime_policy.cil").read_text()
         self.assertIn("(typetransition init prime_mobile_core_exec process prime_mobile_core)", cil)
+        self.assertIn("(roletype object_r prime_mobile_core)", cil)
+        self.assertIn("(roletype object_r prime_mobile_shell)", cil)
         self.assertIn("(allow prime_mobile_shell prime_mobile_core_socket (sock_file (write)))", cil)
         self.assertNotIn("untrusted_app", cil)
         self.assertNotIn("(allow domain prime_mobile_core_socket", cil)
