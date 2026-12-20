@@ -408,6 +408,15 @@ Prime Shell owns startup experience, login, desktop, windowing, system rail, lau
 
 Existing technologies may be implementation donors.
 
+### Prime Files native file-management family
+
+Prime Files is the adopted native file-management family for Prime OS Desktop and Prime OS Mobile. The qualified shared Rust body provides file/folder models, filesystem operations, persistence, search-facing services, operation history/trash behavior and reusable preview machinery. Desktop may use the GPUI surfaces after Linux qualification; Mobile uses a touch-native surface and Android-scoped storage/provider adapters rather than shrinking the Desktop UI.
+
+Prime Files is a **client** of Prime authorities, not a replacement for them. Prime Storage Intelligence owns mechanical storage/index/accounting truth; Prime Search owns system-wide search authority; Prime Terminal owns terminal semantics and backends; Prime Exec owns artifact/application routing; PHI/X-Ray owns resource/hardware truth; Prime Core owns typed system capability/action contracts; Prime generation/update machinery owns signed system lifecycle. Remote files are exposed only through explicitly authorized Providers such as Oracle-backed routes.
+
+Feature-retention rule: each useful donor feature is retained directly, adapted to a Prime-owned backend, replaced by an existing Prime subsystem with equivalent or stronger behavior, or explicitly reported unavailable on that platform. Windows Explorer hooks, Shell thumbnails, NTFS MFT acceleration and ConPTY remain optional Windows providers rather than being transplanted into Prime/Linux or Mobile.
+
+
 ## 37. Visual reference
 
 The supplied reference video is an explicit design donor and quality bar.
