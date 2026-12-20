@@ -1,5 +1,5 @@
 # system_ext-private Prime Mobile Core policy.
-type prime_mobile_core, domain, coredomain;
+type prime_mobile_core, domain, coredomain, mlstrustedsubject;
 type prime_mobile_core_exec, exec_type, file_type, system_file_type;
 type prime_mobile_core_socket, file_type, coredomain_socket, mlstrustedobject;
 

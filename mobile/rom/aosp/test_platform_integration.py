@@ -46,6 +46,7 @@ class PlatformIntegrationTests(unittest.TestCase):
     def test_core_domain_uses_init_transition_and_no_network_listener_rule(self):
         core = (AOSP / "sepolicy/system_ext/private/prime_mobile_core.te").read_text()
         self.assertIn("init_daemon_domain(prime_mobile_core)", core)
+        self.assertIn("type prime_mobile_core, domain, coredomain, mlstrustedsubject;", core)
         self.assertIn("allow init prime_mobile_core:unix_stream_socket listen;", core)
         self.assertIn(
             "type prime_mobile_core_socket, file_type, coredomain_socket, mlstrustedobject;",
@@ -67,6 +68,7 @@ class PlatformIntegrationTests(unittest.TestCase):
     def test_lab_cil_inherits_ordinary_app_api_without_broad_core_socket_grant(self):
         cil = (AOSP / "lab/system_ext_prime_policy.cil").read_text()
         self.assertIn("(typetransition init prime_mobile_core_exec process prime_mobile_core)", cil)
+        self.assertIn("(typeattributeset mlstrustedsubject (prime_mobile_core))", cil)
         self.assertIn("(roletype object_r prime_mobile_core)", cil)
         self.assertIn("(roletype object_r prime_mobile_shell)", cil)
         self.assertIn("(type prime_mobile_shell_userfaultfd)", cil)

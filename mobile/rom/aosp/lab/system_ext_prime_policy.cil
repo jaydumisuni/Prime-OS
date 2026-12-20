@@ -13,6 +13,7 @@
 (roletype object_r prime_mobile_core_socket)
 
 (typeattributeset domain (prime_mobile_core prime_mobile_shell))
+(typeattributeset mlstrustedsubject (prime_mobile_core))
 (typeattributeset coredomain (prime_mobile_core prime_mobile_shell))
 (typeattributeset appdomain (prime_mobile_shell))
 (typeattributeset untrusted_app_all (prime_mobile_shell))
