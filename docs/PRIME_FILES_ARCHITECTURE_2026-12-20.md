@@ -150,7 +150,9 @@ A bounded Linux portability patch then reduced the complete workspace from concr
 
 After adding the missing host development library `libxkbcommon-x11-dev`, `cargo build --locked -p prime-files` produced a native Linux x86-64 ELF. The exact tested binary reached GPUI startup, X11 compositor discovery, Vulkan on KRATOS Intel UHD 630, services, first render, a real 1280×780 `Prime Files` window and first frame. That is runtime-start proof, not final visual/file-operation acceptance.
 
-The first Linux run also exposed a Windows-only IPC state-path assumption (`LOCALAPPDATA`). The adaptation replaces that assumption with the existing XDG-aware Prime Files state path on non-Windows and requires owner-only endpoint permissions.
+After separating desktop trash from Mobile semantics, the full Linux workspace remained green and `prime-files-services` retained all 95 native tests plus its trash round-trip integration. With Android NDK r27c, `prime-files-models`, `prime-files-core` and `prime-files-services` all pass `cargo check --locked --target aarch64-linux-android`. Direct trash on Android/iOS is deliberately fail-closed until the scoped-storage provider implements deletion/recovery.
+
+The first Linux run also exposed a Windows-only IPC state-path assumption (`LOCALAPPDATA`). The adaptation replaces that assumption with the existing XDG-aware Prime Files state path on non-Windows and requires owner-only endpoint permissions. At Prime-Files adaptation commit `537f4a4425a87a5030be9172b41ccc58a8a55ad4`, focused IPC tests pass and a live KRATOS instance returned success for authenticated `ping`, `open /tmp` and `current`; the endpoint directory/file were verified as `0700`/`0600`.
 
 ## SIM result
 
@@ -173,7 +175,7 @@ These scores and hostile-world labels are **candidate reasoning evidence**, not 
 - **PF-3 Linux runtime/window/first-frame:** mechanically proven; visual/file-operation and IPC handoff acceptance still required.
 - **PF-4 Prime Search/Storage Intelligence/Terminal/Exec/Core/PHI adapters:** open.
 - **PF-5 Desktop dialogs/reveal/thumbnail/drag-drop/provider acceptance:** open.
-- **PF-6 Android lower-layer compile + scoped-storage/provider adapter:** open.
+- **PF-6 Android shared lower-layer ARM64 compile:** complete at Prime-Files `537f4a44`; scoped-storage/provider adapter remains open.
 - **PF-7 Mobile touch UI + provider/file-operation acceptance:** open.
 - **PF-8 rollback/security/resource-pressure/provider-loss proof:** open.
 - **PF-9 stable Desktop/Mobile release integration:** open.
