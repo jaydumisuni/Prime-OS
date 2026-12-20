@@ -14,7 +14,8 @@ class PlatformIntegrationTests(unittest.TestCase):
         self.assertIn("restart_period 5", text)
         self.assertIn("on property:sys.boot_completed=1", text)
         self.assertIn("start prime_mobile_core", text)
-        self.assertRegex(text, r"socket prime_mobile_core stream 0660 system everybody u:object_r:prime_mobile_core_socket:s0")
+        self.assertRegex(text, r"socket prime_mobile_core stream 0660 system everybody(?:\n|$)")
+        self.assertNotIn("u:object_r:prime_mobile_core_socket:s0", text)
         self.assertNotIn("permissive", text.lower())
         self.assertNotIn("0666", text)
 
@@ -45,6 +46,9 @@ class PlatformIntegrationTests(unittest.TestCase):
         core = (AOSP / "sepolicy/system_ext/private/prime_mobile_core.te").read_text()
         self.assertIn("init_daemon_domain(prime_mobile_core)", core)
         self.assertIn("prime_mobile_core_socket", core)
+        file_contexts = (AOSP / "sepolicy/system_ext/private/file_contexts").read_text()
+        self.assertIn("/dev/socket/prime_mobile_core", file_contexts)
+        self.assertIn("u:object_r:prime_mobile_core_socket:s0", file_contexts)
         for forbidden in ("tcp_socket", "udp_socket", "permissive prime_mobile_core"):
             self.assertNotIn(forbidden, core)
 
@@ -60,6 +64,7 @@ class PlatformIntegrationTests(unittest.TestCase):
         self.assertIn("(typetransition init prime_mobile_core_exec process prime_mobile_core)", cil)
         self.assertIn("(roletype object_r prime_mobile_core)", cil)
         self.assertIn("(roletype object_r prime_mobile_shell)", cil)
+        self.assertIn("(dontaudit init prime_mobile_core (process (noatsecure)))", cil)
         self.assertIn("(allow prime_mobile_shell prime_mobile_core_socket (sock_file (write)))", cil)
         self.assertNotIn("untrusted_app", cil)
         self.assertNotIn("(allow domain prime_mobile_core_socket", cil)

@@ -16,6 +16,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -119,8 +120,15 @@ def dd_extract(src: Path, dst: Path, start: int, count: int) -> None:
 
 
 def dd_inject(src: Path, dst: Path, start: int) -> None:
-    run("dd", f"if={src}", f"of={dst}", "bs=512", f"seek={start}",
-        "conv=notrunc", "status=none")
+    # Large buffered writes avoid millions of 512-byte syscalls on external
+    # lab media while preserving the exact byte offset from the GPT sector.
+    offset = start * 512
+    with dst.open("r+b", buffering=0) as out:
+        out.seek(offset)
+        with src.open("rb", buffering=16 * 1024 * 1024) as inp:
+            shutil.copyfileobj(inp, out, length=16 * 1024 * 1024)
+        out.flush()
+        os.fsync(out.fileno())
 
 
 def main() -> int:

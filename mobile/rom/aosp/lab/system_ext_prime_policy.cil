@@ -21,6 +21,7 @@
 (allow init prime_mobile_core_exec (file (read getattr map execute open)))
 (allow init prime_mobile_core (process (transition)))
 (allow prime_mobile_core prime_mobile_core_exec (file (read getattr map execute open entrypoint)))
+(dontaudit init prime_mobile_core (process (noatsecure)))
 (allow init prime_mobile_core (process (siginh rlimitinh)))
 (typetransition init prime_mobile_core_exec process prime_mobile_core)
 
