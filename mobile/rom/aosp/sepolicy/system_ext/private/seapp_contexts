@@ -1,0 +1,2 @@
+# Dedicated ordinary-app domain selected through mac_permissions.xml.
+user=_app seinfo=prime_mobile name=com.thetechguy.prime.mobile domain=prime_mobile_shell type=app_data_file levelFrom=all

@@ -499,3 +499,13 @@ At the earlier local workspace checkpoint, 25 Rust tests were authored but could
 **UPDATE existing documentation:** PHI shared design proposal and indexes for cross-chat recovery.
 **Already documented — No update required:** Prime Host/Core/Exec/Capability/Workload Policy, driver trust, immutable base and component Store split, Desktop P1 and P4A status, cross-platform runtime caution.
 **No code changed, no new OS repository, no device flash, no SIM run, no ROM downloaded, no release build, no supported handset claimed.**
+
+## 2026-12-21 CURRENT emulator-product closeout
+
+This update supersedes earlier historical lines above that said no complete Android emulator image, Android-init Core deployment or enforcing HOME-to-Core policy had been proven. Those statements remain useful history but are no longer the current state.
+
+At exact integration head 89d18f1ca44c68e686a359ec7f0c4ae5a5a8f1bf, the final Android 15 lab combined image SHA256 is 772330aba283167e7d20be62f207ce4b58f42468a9d85148d87c776d3aa4d52f. The emulator reaches boot complete under enforcing SELinux; Core is init-managed in its dedicated domain/socket; HOME runs in its dedicated ordinary-app domain and negotiates Core API 1 capabilities (unverified); Prime Files launches; forced Core termination is recovered by init; the path survives full reboot; and no Prime-specific AVC denial remains.
+
+Prime Files Mobile is also mechanically accepted on clean Android 15 for persisted scoped DocumentsProvider access, browse/filter, create folder/file, rename, navigation, delete and process-death grant persistence without broad storage permissions.
+
+The physical release gate is unchanged. The owner's SM-A145P is currently not enumerated on KRATOS. Before MOB-2 any write, recover live read-only boot/vendor_boot/init_boot/vbmeta/dynamic-partition and lock-state evidence, exact installed TWRP/rollback evidence, compatible vendor/HAL/VINTF route and stock restoration path. The emulator's verification-disabled lab vbmeta is never a phone artifact.

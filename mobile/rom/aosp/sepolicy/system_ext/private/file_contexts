@@ -1,0 +1,2 @@
+/system_ext/bin/prime-mobile-core-android    u:object_r:prime_mobile_core_exec:s0
+/dev/socket/prime_mobile_core                 u:object_r:prime_mobile_core_socket:s0
