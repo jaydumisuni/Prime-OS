@@ -5,6 +5,8 @@
 (type prime_mobile_core_socket)
 (type prime_mobile_shell)
 
+(roletype object_r prime_mobile_core)
+(roletype object_r prime_mobile_shell)
 (roletype object_r prime_mobile_core_exec)
 (roletype object_r prime_mobile_core_socket)
 
