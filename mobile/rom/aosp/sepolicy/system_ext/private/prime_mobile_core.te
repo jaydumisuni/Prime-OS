@@ -5,6 +5,9 @@ type prime_mobile_core_socket, file_type, coredomain_socket;
 
 init_daemon_domain(prime_mobile_core)
 
+# init owns listen() for the inherited stream+listen control socket.
+allow init prime_mobile_core:unix_stream_socket listen;
+
 # Listener is created by init and inherited by the service.
 allow prime_mobile_core self:unix_stream_socket {
     accept read write getattr getopt setopt shutdown

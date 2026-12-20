@@ -24,6 +24,7 @@
 (dontaudit init prime_mobile_core (process (noatsecure)))
 (allow init prime_mobile_core (process (siginh rlimitinh)))
 (typetransition init prime_mobile_core_exec process prime_mobile_core)
+(allow init prime_mobile_core (unix_stream_socket (listen)))
 
 (allow prime_mobile_core prime_mobile_core (unix_stream_socket (accept read write getattr getopt setopt shutdown)))
 (allow prime_mobile_shell prime_mobile_core_socket (sock_file (write)))

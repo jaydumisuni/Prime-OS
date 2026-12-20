@@ -4,7 +4,7 @@ service prime_mobile_core /system_ext/bin/prime-mobile-core-android
     class late_start
     user system
     group system
-    socket prime_mobile_core stream 0660 system everybody
+    socket prime_mobile_core stream+listen 0660 system everybody
     disabled
     restart_period 5
 
