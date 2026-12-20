@@ -1,2 +1,2 @@
-# Package-specific domain; no privileged-app or platform-signing requirement.
-user=_app name=com.thetechguy.prime.mobile domain=prime_mobile_shell type=app_data_file levelFrom=all
+# Dedicated ordinary-app domain selected through mac_permissions.xml.
+user=_app seinfo=prime_mobile name=com.thetechguy.prime.mobile domain=prime_mobile_shell type=app_data_file levelFrom=all

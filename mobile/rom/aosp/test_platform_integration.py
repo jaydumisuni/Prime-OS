@@ -24,9 +24,22 @@ class PlatformIntegrationTests(unittest.TestCase):
         self.assertIn("type prime_mobile_shell, domain, coredomain;", shell)
         self.assertIn("app_domain(prime_mobile_shell)", shell)
         self.assertIn("unix_socket_connect(prime_mobile_shell, prime_mobile_core, prime_mobile_core)", shell)
+        self.assertIn("seinfo=prime_mobile", seapp)
         self.assertIn("name=com.thetechguy.prime.mobile", seapp)
         self.assertNotIn("priv_app", shell + seapp)
         self.assertNotIn("untrusted_app", shell + seapp)
+
+
+    def test_shell_signer_mapping_is_package_scoped_and_not_platform(self):
+        keys = (AOSP / "sepolicy/system_ext/private/keys.conf").read_text()
+        mac = (AOSP / "sepolicy/system_ext/private/mac_permissions.xml").read_text()
+        self.assertIn("[@PRIME_MOBILE]", keys)
+        self.assertIn("$DEFAULT_SYSTEM_DEV_CERTIFICATE/testkey.x509.pem", keys)
+        self.assertNotIn("platform.x509.pem", keys.lower())
+        self.assertIn('signer signature="@PRIME_MOBILE"', mac)
+        self.assertIn('package name="com.thetechguy.prime.mobile"', mac)
+        self.assertIn('seinfo value="prime_mobile"', mac)
+        self.assertNotIn('seinfo value="platform"', mac)
 
     def test_core_domain_uses_init_transition_and_no_network_listener_rule(self):
         core = (AOSP / "sepolicy/system_ext/private/prime_mobile_core.te").read_text()

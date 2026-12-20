@@ -6,13 +6,14 @@ LAB ONLY:
 - injects the exact Prime HOME APK and Android/Bionic x86_64 Core;
 - extends system_ext split SELinux policy;
 - rebuilds the dynamic super partition;
-- installs a top-level vbmeta with verification + hashtree disabled.
+- signs a lab top-level vbmeta with the base image's trusted test key while disabling verification + hashtree.
 
 The output is NEVER a Samsung/ARM64 flash image.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import shutil
@@ -73,6 +74,32 @@ def validate_android_payload(core: Path, apk: Path) -> None:
         raise SystemExit("APK_NOT_ZIP")
 
 
+
+def apk_signing_cert_hex(apksigner: Path, apk: Path) -> str:
+    out = run(str(apksigner), "verify", "--print-certs-pem", str(apk), capture=True)
+    begin = "-----BEGIN CERTIFICATE-----"
+    end = "-----END CERTIFICATE-----"
+    if begin not in out or end not in out:
+        raise SystemExit("APK_SIGNING_CERT_NOT_FOUND")
+    pem = out.split(begin, 1)[1].split(end, 1)[0]
+    der = base64.b64decode("".join(pem.split()))
+    if not der:
+        raise SystemExit("APK_SIGNING_CERT_EMPTY")
+    return der.hex()
+
+
+def write_lab_mac_permissions(path: Path, cert_hex: str) -> None:
+    path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<policy>\n'
+        f'  <signer signature="{cert_hex}">\n'
+        '    <package name="com.thetechguy.prime.mobile">\n'
+        '      <seinfo value="prime_mobile" />\n'
+        '    </package>\n'
+        '  </signer>\n'
+        '</policy>\n'
+    )
+
 def parse_gpt(base: Path) -> dict[str, dict[str, int]]:
     raw = run("sfdisk", "--json", str(base), capture=True)
     data = json.loads(raw)
@@ -105,12 +132,15 @@ def main() -> int:
     ap.add_argument("--lpmake", required=True, type=Path)
     ap.add_argument("--lpdumps", required=True, type=Path)
     ap.add_argument("--avbtool", required=True, type=Path)
+    ap.add_argument("--avb-key", required=True, type=Path)
+    ap.add_argument("--apksigner", required=True, type=Path)
     ap.add_argument("--output-dir", required=True, type=Path)
     ap.add_argument("--source-head")
     args = ap.parse_args()
 
     for path in (args.base_image, args.apk, args.core_x86_64,
-                 args.lpunpack, args.lpmake, args.lpdumps, args.avbtool):
+                 args.lpunpack, args.lpmake, args.lpdumps, args.avbtool,
+                 args.avb_key, args.apksigner):
         if not path.is_file():
             raise SystemExit(f"MISSING_INPUT:{path}")
     validate_android_payload(args.core_x86_64, args.apk)
@@ -127,10 +157,15 @@ def main() -> int:
     init_src = repo_root / "mobile/rom/aosp/init/prime-mobile-core.rc"
     file_contexts_src = repo_root / "mobile/rom/aosp/sepolicy/system_ext/private/file_contexts"
     seapp_src = repo_root / "mobile/rom/aosp/sepolicy/system_ext/private/seapp_contexts"
+    apk_cert_hex = apk_signing_cert_hex(args.apksigner, args.apk)
+    lab_mac_permissions = work / "system_ext_mac_permissions.xml"
+    write_lab_mac_permissions(lab_mac_permissions, apk_cert_hex)
 
     gpt = parse_gpt(args.base_image)
     super_raw = work / "base-super.img"
+    base_vbmeta = work / "base-vbmeta.img"
     dd_extract(args.base_image, super_raw, gpt["super"]["start"], gpt["super"]["size"])
+    dd_extract(args.base_image, base_vbmeta, gpt["vbmeta"]["start"], gpt["vbmeta"]["size"])
 
     dump = run(str(args.lpdumps), str(super_raw), capture=True)
     for name in EXPECTED_NAMES:
@@ -186,6 +221,7 @@ def main() -> int:
         (merged_cil, "/etc/selinux/system_ext_sepolicy.cil"),
         (file_contexts_src, "/etc/selinux/system_ext_file_contexts"),
         (seapp_src, "/etc/selinux/system_ext_seapp_contexts"),
+        (lab_mac_permissions, "/etc/selinux/system_ext_mac_permissions.xml"),
         (split_hash, "/etc/selinux/system_ext_sepolicy_and_mapping.sha256"),
     ]
     for host, dest in replacements:
@@ -217,14 +253,41 @@ def main() -> int:
     if new_super.stat().st_size != gpt["super"]["size"] * 512:
         raise SystemExit("SUPER_SIZE_CHANGED")
 
-    # Lab vbmeta: explicit verification/hashtree disable. Never use on hardware.
+    # Lab vbmeta: preserve the base emulator's trusted signing identity and
+    # descriptors, but disable verification/hashtree at the top level.
+    # Never use this lab state on physical hardware.
+    avb_pubkey = work / "lab-avb-key.avbpubkey"
+    run("python3", str(args.avbtool), "extract_public_key",
+        "--key", str(args.avb_key), "--output", str(avb_pubkey))
+    avb_key_sha1 = hashlib.sha1(avb_pubkey.read_bytes()).hexdigest()
+    base_vbmeta_info = run("python3", str(args.avbtool), "info_image",
+                           "--image", str(base_vbmeta), capture=True)
+    if f"Public key (sha1):        {avb_key_sha1}" not in base_vbmeta_info:
+        raise SystemExit("AVB_KEY_DOES_NOT_MATCH_BASE_VBMETA")
+
     vbmeta_blob = work / "lab-vbmeta.blob"
     run("python3", str(args.avbtool), "make_vbmeta_image",
-        "--output", str(vbmeta_blob), "--algorithm", "NONE", "--flags", "3")
+        "--output", str(vbmeta_blob),
+        "--algorithm", "SHA256_RSA4096",
+        "--key", str(args.avb_key),
+        "--flags", "3",
+        "--include_descriptors_from_image", str(base_vbmeta))
+    vbmeta_top_size = vbmeta_blob.stat().st_size
+    vbmeta_top_digest = sha256(vbmeta_blob)
+
     vbmeta = out / "prime-mobile-lab-vbmeta.img"
     vbmeta.write_bytes(vbmeta_blob.read_bytes())
     with vbmeta.open("ab") as f:
         f.truncate(gpt["vbmeta"]["size"] * 512)
+
+    verified_boot_params = out / "VerifiedBootParams.textproto"
+    verified_boot_params.write_text(
+        "# Prime Mobile emulator LAB ONLY; signed base test-key identity, verification disabled.\n"
+        "major_version: 2\n"
+        f'param: "androidboot.vbmeta.size={vbmeta_top_size}"\n'
+        'param: "androidboot.vbmeta.hash_alg=sha256"\n'
+        f'param: "androidboot.vbmeta.digest={vbmeta_top_digest}"\n'
+    )
 
     combined = out / "prime-mobile-aosp35-combined.img"
     shutil.copyfile(args.base_image, combined)
@@ -239,6 +302,8 @@ def main() -> int:
                       "--image", str(vbmeta), capture=True)
     if "Flags:                    3" not in vbmeta_info:
         raise SystemExit("LAB_VBMETA_FLAGS_NOT_3")
+    if f"Public key (sha1):        {avb_key_sha1}" not in vbmeta_info:
+        raise SystemExit("LAB_VBMETA_SIGNING_IDENTITY_CHANGED")
 
     source_head = args.source_head or run("git", "-C", str(repo_root), "rev-parse", "HEAD", capture=True).strip()
 
@@ -253,6 +318,9 @@ def main() -> int:
             "verification_disabled": True,
             "hashtree_disabled": True,
             "flags": 3,
+            "base_signing_key_sha1": avb_key_sha1,
+            "top_vbmeta_size": vbmeta_top_size,
+            "top_vbmeta_digest": vbmeta_top_digest,
         },
         "inputs": {
             "base_image": {"path": str(args.base_image), "sha256": sha256(args.base_image)},
@@ -262,6 +330,9 @@ def main() -> int:
             "lpmake": {"sha256": sha256(args.lpmake)},
             "lpdumps": {"sha256": sha256(args.lpdumps)},
             "avbtool": {"sha256": sha256(args.avbtool)},
+            "avb_key": {"sha256": sha256(args.avb_key)},
+            "apksigner": {"sha256": sha256(args.apksigner)},
+            "apk_signing_cert_sha256": hashlib.sha256(bytes.fromhex(apk_cert_hex)).hexdigest(),
         },
         "logical_partition_sizes": sizes,
         "outputs": {
@@ -271,6 +342,8 @@ def main() -> int:
                       "sha256": sha256(new_super)},
             "vbmeta": {"path": str(vbmeta), "size": vbmeta.stat().st_size,
                        "sha256": sha256(vbmeta)},
+            "verified_boot_params": {"path": str(verified_boot_params),
+                                     "sha256": sha256(verified_boot_params)},
         },
         "expected_runtime_proof": {
             "boot_completed": True,
