@@ -189,6 +189,21 @@ Build the main native Rust Prime Storage Intelligence body:
 - ext4/Btrfs/XFS enrichment required for truthful local-storage reporting;
 - read-only Apple storage workflows: APFS container/volume discovery, safe read-only provider/extraction path, HFS+ read-only integration, Apple disk-image inspection, Apple metadata preservation, and authorized encryption/unlock workflow where technically supported.
 
+### Prime Files native file-management family
+
+Adopt and qualify the Prime Files Rust family as Prime's user-facing file-management surface without duplicating existing Prime authorities:
+
+- preserve the shared `core`, `models`, `services` and `store` layers where portable;
+- qualify the GPUI Desktop application on Prime/Linux with tabs, split panes, views, previews, file operations, trash/history and file dialogs;
+- replace Windows-only Shell/MFT/ConPTY/default-Explorer implementations with Prime/Linux adapters to Prime Search, Storage Intelligence, Prime Terminal, Prime Exec and Prime Shell contracts;
+- expose local, removable, network, cloud and authorized remote/foreign-device storage through capability-scoped Providers;
+- enforce PHI-aware indexing/preview budgets, bounded background work and truthful unavailable states;
+- keep Windows-specific accelerators available only as Windows Providers when useful;
+- share platform-neutral file contracts and engine code with Prime Mobile while giving Mobile a touch-native UI and Android scoped-storage/document-provider adapters;
+- prove rollback/recovery behavior for destructive operations, permission denial, removable-device loss, provider disconnect and resource pressure.
+
+Prime Files does **not** become a prerequisite for Prime Mobile MOB-2/MOB-3 physical boot and essential-phone acceptance. Its Mobile surface may mature in parallel and enters release gating only when its own file/provider contracts are qualified.
+
 **Permanent rule:** build capability does not imply local execution capability.
 
 Prime may build APKs before Android Personality and Windows artifacts before Windows Personality.
