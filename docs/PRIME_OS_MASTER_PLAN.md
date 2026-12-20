@@ -505,15 +505,24 @@ JVM is its own runtime family: `JAR / .class → JVM`. JVM development/run capab
 
 ## 47. Darwin/macOS
 
-Prime recognizes Mach-O and `.app` bundles early. Local compatibility is later research. Potential donors include Darling, GNUstep, Darwin/Mach projects, and LLVM.
+Prime recognizes Mach-O and `.app` bundles early. macOS development capability and local macOS application execution remain separate requirements.
 
-macOS development capability and local macOS application execution are separate requirements.
+The Darwin execution architecture is no longer an open-ended donor question. Prime uses one Apple/Darwin compatibility family with multiple evidence-qualified backends rather than forcing every Apple workload through one mechanism:
+
+- an **Apple Personality** candidate, informed by `tiann/iDroid` / `ikernel`, for Linux-hosted Mach/BSD/IOKit-style userspace compatibility and direct ARM64 Apple-process execution where qualified;
+- a **Hosted XNU** candidate, informed by `AFK-surf/xnulinux`, for full macOS userspace when real XNU semantics are required and the host satisfies the ARM64/PAuth/4K-page/resource envelope;
+- a **Virtual Apple Device Provider**, informed by TTG Virtual Hardware Lab evidence, for exact iPhone boot/restore/USB/APFS/firmware experiments where an application personality is the wrong abstraction;
+- a suitable remote/official Provider remains valid when local execution is unavailable, unqualified, or inappropriate.
+
+Darling, GNUstep, Darwin/Mach projects, LLVM, macOS-DroidVM, metal2vulkan and related projects remain scoped donors/reference material, not automatic Prime dependencies. See `docs/PRIME_APPLE_COMPATIBILITY_ARCHITECTURE_2026-12-15.md`.
 
 ## 48. iOS / IPA
 
-Prime understands IPA packages. Initial support includes recognition, architecture inspection, entitlements, signing metadata, framework analysis, and build/test preparation.
+Prime understands IPA packages: recognition, architecture inspection, entitlements, signing metadata, framework analysis, and build/test preparation.
 
-Prime does not promise arbitrary local IPA execution. Development can still occur through suitable Providers.
+Local iOS execution now has evidence-backed routes rather than being treated only as hypothetical research. The preferred lightweight route is the Apple Personality candidate; the exact-device route is the Virtual Apple Device Provider. Prime does not claim arbitrary encrypted App Store IPA execution, complete iPhone hardware fidelity, or production iOS compatibility until separately proven.
+
+iOS, iPadOS, watchOS and macOS share Darwin/Mach substrate where the evidence supports reuse, while target-specific services, UI, hardware, signing/trust, firmware and acceptance remain separate.
 
 ## 49. Research disposition
 
@@ -826,15 +835,23 @@ Implement Android support progressively using real TTG APKs as compatibility fix
 
 Add translation where actual workloads justify it, including x86-on-ARM, ARM-on-x86 where useful, translated Windows workloads, foreign-architecture containers, and native-library forwarding.
 
-## 76. P6 — Darwin local compatibility
+## 76. P6 — Darwin/macOS compatibility integration
 
-Research/local-execution phase. Allowed disposition: `ADOPT / ADAPT / DEFER / REMOTE-OFFICIAL / NOT-VIABLE / REJECT`.
+Architecture disposition is **ADAPT with multiple backends**; implementation and production qualification remain open.
 
-Local Darwin compatibility does not block macOS development capability.
+Prime must not rebuild a complete Darwin stack from zero. P6 integrates and qualifies the shared Apple/Darwin substrate, with Apple Personality as the lightweight/local route and Hosted XNU as the full-macOS route when required. X-Ray/Prime Hardware Graph and PHI determine whether the host meets the selected backend's CPU, page-size, memory, GPU/driver and resource requirements. Prime Exec selects a qualified backend; unsupported routes remain unavailable rather than silently emulated.
 
-## 77. P7 — iOS local compatibility
+P6 completion requires actual Prime-host proof of the selected macOS route, lifecycle/resource proof, application/functionality proof, rollback/recovery, dormant-cost proof and licensing/distribution review. macOS development capability through suitable Providers remains independently available.
 
-Initial focus: IPA understanding, architecture, entitlements, signing metadata, framework analysis, development integration. Local arbitrary IPA execution remains evidence-dependent.
+## 77. P7 — iOS-family compatibility integration
+
+Architecture disposition is **ADAPT with shared Apple substrate plus exact-device Provider**; implementation and production qualification remain open.
+
+P7 reuses the Apple Personality substrate for iOS/iPadOS/watchOS userspace where qualified, and routes device-level boot/restore/firmware work to the Virtual Apple Device Provider rather than expanding the application personality into a fake hardware emulator.
+
+TTG Virtual Hardware Lab has independently proved a genuine iOS 14.0 virtual iPhone 11 through Hello, Setup Assistant, lock screen, touch, Home/SpringBoard UI and Settings launch, and later advanced its iOS 18.5 line through Darwin/launchd, dyld/APFS/Cryptex work. Those results are evidence/donor input; they do not by themselves certify Prime P7.
+
+P7 completion still requires Prime integration proof for artifact routing, app execution, lifecycle/resources, security/trust boundaries, supported hardware profiles and negative/fallback behavior. Arbitrary encrypted App Store IPA execution is not assumed.
 
 ## 78. P8 — Distributed Prime deployment
 
