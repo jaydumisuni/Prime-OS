@@ -12,6 +12,10 @@
         android:theme="@style/Theme.PrimeMobile"
         android:icon="@drawable/ic_prime"
         android:usesCleartextTraffic="false">
+        <activity android:name=".FilesActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:screenOrientation="unspecified"/>
         <activity android:name=".HomeActivity"
             android:exported="true"
             android:launchMode="singleTask"
