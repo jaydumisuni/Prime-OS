@@ -25,10 +25,11 @@ class PlatformIntegrationTests(unittest.TestCase):
         self.assertIn("type prime_mobile_shell, domain, coredomain;", shell)
         self.assertIn("app_domain(prime_mobile_shell)", shell)
         self.assertIn("unix_socket_connect(prime_mobile_shell, prime_mobile_core, prime_mobile_core)", shell)
+        self.assertIn("typeattribute prime_mobile_shell untrusted_app_all;", shell)
         self.assertIn("seinfo=prime_mobile", seapp)
         self.assertIn("name=com.thetechguy.prime.mobile", seapp)
-        self.assertNotIn("priv_app", shell + seapp)
-        self.assertNotIn("untrusted_app", shell + seapp)
+        self.assertNotRegex(shell, r"typeattribute\s+prime_mobile_shell\s+(?:priv_app|system_app)")
+        self.assertNotRegex(seapp, r"domain=(?:priv_app|system_app)")
 
 
     def test_shell_signer_mapping_is_package_scoped_and_not_platform(self):
@@ -60,7 +61,7 @@ class PlatformIntegrationTests(unittest.TestCase):
         self.assertIn("TARGET_COPY_OUT_SYSTEM_EXT", mk)
         self.assertIn("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS", mk)
 
-    def test_lab_cil_has_no_broad_untrusted_app_grant(self):
+    def test_lab_cil_inherits_ordinary_app_api_without_broad_core_socket_grant(self):
         cil = (AOSP / "lab/system_ext_prime_policy.cil").read_text()
         self.assertIn("(typetransition init prime_mobile_core_exec process prime_mobile_core)", cil)
         self.assertIn("(roletype object_r prime_mobile_core)", cil)
@@ -73,7 +74,9 @@ class PlatformIntegrationTests(unittest.TestCase):
         self.assertIn("(dontaudit init prime_mobile_core (process (noatsecure)))", cil)
         self.assertIn("(allow init prime_mobile_core (unix_stream_socket (listen)))", cil)
         self.assertIn("(allow prime_mobile_shell prime_mobile_core_socket (sock_file (write)))", cil)
-        self.assertNotIn("untrusted_app", cil)
+        self.assertIn("(typeattributeset untrusted_app_all (prime_mobile_shell))", cil)
+        self.assertNotIn("(allow untrusted_app_all prime_mobile_core_socket", cil)
+        self.assertNotIn("(allow untrusted_app_all prime_mobile_core ", cil)
         self.assertNotIn("(allow domain prime_mobile_core_socket", cil)
 
 if __name__ == "__main__":

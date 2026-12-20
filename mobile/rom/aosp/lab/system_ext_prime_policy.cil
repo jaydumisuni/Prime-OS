@@ -15,6 +15,7 @@
 (typeattributeset domain (prime_mobile_core prime_mobile_shell))
 (typeattributeset coredomain (prime_mobile_core prime_mobile_shell))
 (typeattributeset appdomain (prime_mobile_shell))
+(typeattributeset untrusted_app_all (prime_mobile_shell))
 (typetransition prime_mobile_shell tmpfs file appdomain_tmpfs)
 (allow prime_mobile_shell appdomain_tmpfs (file (read write getattr map execute)))
 (allow prime_mobile_shell prime_mobile_shell_userfaultfd (anon_inode (ioctl read create)))

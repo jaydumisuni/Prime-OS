@@ -1,6 +1,9 @@
 # Dedicated ordinary-app domain for the Prime HOME package.
 # It inherits normal app policy but receives only the Core socket connection edge.
 type prime_mobile_shell, domain, coredomain;
+# Preserve the ordinary third-party app API surface while keeping a dedicated
+# package domain for the Prime Core socket edge. This is not priv_app/system_app.
+typeattribute prime_mobile_shell untrusted_app_all;
 app_domain(prime_mobile_shell)
 
 unix_socket_connect(prime_mobile_shell, prime_mobile_core, prime_mobile_core)
