@@ -1,0 +1,12 @@
+# Prime Mobile read-only Core adapter.
+# Starts after framework boot so failure cannot become an early-boot blocker.
+service prime_mobile_core /system_ext/bin/prime-mobile-core-android
+    class late_start
+    user system
+    group system
+    socket prime_mobile_core stream 0660 system everybody u:object_r:prime_mobile_core_socket:s0
+    disabled
+    restart_period 5
+
+on property:sys.boot_completed=1
+    start prime_mobile_core

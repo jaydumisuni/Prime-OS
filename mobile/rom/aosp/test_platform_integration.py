@@ -1,0 +1,53 @@
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+AOSP = ROOT / "mobile/rom/aosp"
+
+class PlatformIntegrationTests(unittest.TestCase):
+    def test_init_service_is_persistent_late_and_not_permissive(self):
+        text = (AOSP / "init/prime-mobile-core.rc").read_text()
+        self.assertIn("service prime_mobile_core /system_ext/bin/prime-mobile-core-android", text)
+        self.assertIn("class late_start", text)
+        self.assertIn("disabled", text)
+        self.assertIn("restart_period 5", text)
+        self.assertIn("on property:sys.boot_completed=1", text)
+        self.assertIn("start prime_mobile_core", text)
+        self.assertRegex(text, r"socket prime_mobile_core stream 0660 system everybody u:object_r:prime_mobile_core_socket:s0")
+        self.assertNotIn("permissive", text.lower())
+        self.assertNotIn("0666", text)
+
+    def test_shell_has_specific_domain_and_only_core_socket_edge(self):
+        shell = (AOSP / "sepolicy/system_ext/private/prime_mobile_shell.te").read_text()
+        seapp = (AOSP / "sepolicy/system_ext/private/seapp_contexts").read_text()
+        self.assertIn("type prime_mobile_shell, domain, coredomain;", shell)
+        self.assertIn("app_domain(prime_mobile_shell)", shell)
+        self.assertIn("unix_socket_connect(prime_mobile_shell, prime_mobile_core, prime_mobile_core)", shell)
+        self.assertIn("name=com.thetechguy.prime.mobile", seapp)
+        self.assertNotIn("priv_app", shell + seapp)
+        self.assertNotIn("untrusted_app", shell + seapp)
+
+    def test_core_domain_uses_init_transition_and_no_network_listener_rule(self):
+        core = (AOSP / "sepolicy/system_ext/private/prime_mobile_core.te").read_text()
+        self.assertIn("init_daemon_domain(prime_mobile_core)", core)
+        self.assertIn("prime_mobile_core_socket", core)
+        for forbidden in ("tcp_socket", "udp_socket", "permissive prime_mobile_core"):
+            self.assertNotIn(forbidden, core)
+
+    def test_product_fragment_requires_exact_staged_core(self):
+        mk = (AOSP / "prime-mobile-platform.mk").read_text()
+        self.assertIn("PRODUCT_PACKAGES += PrimeMobileShell", mk)
+        self.assertIn("Prime Mobile Core prebuilt missing", mk)
+        self.assertIn("TARGET_COPY_OUT_SYSTEM_EXT", mk)
+        self.assertIn("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS", mk)
+
+    def test_lab_cil_has_no_broad_untrusted_app_grant(self):
+        cil = (AOSP / "lab/system_ext_prime_policy.cil").read_text()
+        self.assertIn("(typetransition init prime_mobile_core_exec process prime_mobile_core)", cil)
+        self.assertIn("(allow prime_mobile_shell prime_mobile_core_socket (sock_file (write)))", cil)
+        self.assertNotIn("untrusted_app", cil)
+        self.assertNotIn("(allow domain prime_mobile_core_socket", cil)
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,27 @@
+; Lab projection of the authoritative .te policy for the pinned Android 15
+; emulator image. Used only for emulator boot proof, never a phone policy blob.
+(type prime_mobile_core)
+(type prime_mobile_core_exec)
+(type prime_mobile_core_socket)
+(type prime_mobile_shell)
+
+(roletype object_r prime_mobile_core_exec)
+(roletype object_r prime_mobile_core_socket)
+
+(typeattributeset domain (prime_mobile_core prime_mobile_shell))
+(typeattributeset coredomain (prime_mobile_core prime_mobile_shell))
+(typeattributeset appdomain (prime_mobile_shell))
+(typeattributeset file_type (prime_mobile_core_exec prime_mobile_core_socket))
+(typeattributeset exec_type (prime_mobile_core_exec))
+(typeattributeset system_file_type (prime_mobile_core_exec))
+(typeattributeset coredomain_socket (prime_mobile_core_socket))
+
+(allow init prime_mobile_core_exec (file (read getattr map execute open)))
+(allow init prime_mobile_core (process (transition)))
+(allow prime_mobile_core prime_mobile_core_exec (file (read getattr map execute open entrypoint)))
+(allow init prime_mobile_core (process (siginh rlimitinh)))
+(typetransition init prime_mobile_core_exec process prime_mobile_core)
+
+(allow prime_mobile_core prime_mobile_core (unix_stream_socket (accept read write getattr getopt setopt shutdown)))
+(allow prime_mobile_shell prime_mobile_core_socket (sock_file (write)))
+(allow prime_mobile_shell prime_mobile_core (unix_stream_socket (connectto)))
