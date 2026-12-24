@@ -60,6 +60,7 @@ class PrimeFilesComponent(unittest.TestCase):
         for revision in (
             "212f272cddccda0657285ca41ede1964bc8315f7",
             "cecfb657a96ab53ac0818f2a3c4c323b12fc264c",
+            "a0a29496ef0b124d64bfca0d8d787cc7f2ee898b",
         ):
             with self.subTest(revision=revision):
                 self.receipt["source_revision"] = revision
