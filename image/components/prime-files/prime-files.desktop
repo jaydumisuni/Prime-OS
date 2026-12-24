@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Prime Files
+Comment=Browse and manage folders
+Exec=/usr/libexec/prime/prime-files -- %f
+TryExec=/usr/libexec/prime/prime-files
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileManager;
+MimeType=inode/directory;

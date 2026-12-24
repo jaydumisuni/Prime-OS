@@ -183,6 +183,17 @@ COPY image/systemd/prime-recovery.service /usr/lib/systemd/system/prime-recovery
 COPY image/systemd/prime-recovery.target /usr/lib/systemd/system/prime-recovery.target
 COPY image/bootc/10-prime.toml /usr/lib/bootc/install/10-prime.toml
 
+# Prime Files is the adopted default file manager for the Desktop component.
+# P1 critical boot qualification must continue without this optional payload.
+ARG PRIME_FILES_DESKTOP=0
+ARG PRIME_FILES_NATIVE_SHA256=""
+COPY image/components/prime-files /tmp/prime-files-component
+COPY image/scripts/install-prime-files.py /tmp/install-prime-files.py
+RUN set -eux; \
+    python3 /tmp/install-prime-files.py --bundle /tmp/prime-files-component \
+        --enabled "${PRIME_FILES_DESKTOP}" --sha256 "${PRIME_FILES_NATIVE_SHA256}" --check-linkage; \
+    rm -rf /tmp/prime-files-component /tmp/install-prime-files.py
+
 RUN set -eux; \
     chmod 0755 \
         /usr/libexec/prime/primed \

@@ -1,0 +1,11 @@
+{
+  "schema": "prime.component-source.v1",
+  "component": "prime-files",
+  "repository": "https://github.com/jaydumisuni/Prime-Files",
+  "revision": "212f272cddccda0657285ca41ede1964bc8315f7",
+  "substrate": "fedora:44",
+  "architecture": "amd64",
+  "default_mime": "inode/directory",
+  "prime_drop": "included-in-source",
+  "qualification": "Fedora 44 native build and runtime pending; standalone KRATOS proof does not qualify the Prime image"
+}

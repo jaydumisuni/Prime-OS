@@ -181,3 +181,29 @@ These scores and hostile-world labels are **candidate reasoning evidence**, not 
 - **PF-9 stable Desktop/Mobile release integration:** open.
 
 No gate may be marked complete from SIM preference alone.
+
+## Desktop generation integration — 2026-12-24
+
+Prime Files, including its Prime Drop implementation, is pinned to
+`jaydumisuni/Prime-Files@212f272cddccda0657285ca41ede1964bc8315f7`
+in the desktop component lock. The image component installer registers Prime
+Files for `inode/directory` and installs its directory-aware desktop entry;
+unrelated MIME defaults and per-user preferences remain intact.
+
+The current P1 generation deliberately excludes the component by default. A
+Desktop generation opts in with `PRIME_FILES_DESKTOP=1` and the native
+artifact SHA-256 as `PRIME_FILES_NATIVE_SHA256`. The Fedora 44 amd64 native
+artifact and source/build receipt must be staged as described in
+`image/components/prime-files/README.md`. Both sealed-rootfs and final
+image passes must use identical component options. The installer checks
+source revision, declared target, executable identity and linked libraries
+before registering any default. No Ubuntu-tested KRATOS binary is promoted
+as a Fedora-qualified Prime image component.
+
+This closes the source-level Desktop distribution association mechanism,
+not PF-4, PF-5 or PF-9. Prime Shell's native application projection still
+requires an actually admitted Prime Exec profile and generation/runtime
+qualification. Open-with, dialogs, Search, Storage, Terminal, provider and
+mobile adapters remain independently qualified. Prime Drop's standalone
+Linux peer proof does not imply native iPhone AirDrop or Android Quick Share
+interoperability in Prime OS.
