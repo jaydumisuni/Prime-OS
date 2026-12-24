@@ -12,7 +12,7 @@ provenance fields in `native-receipt.json`:
 ```json
 {
   "schema": "prime.component-native.v1",
-  "source_revision": "cecfb657a96ab53ac0818f2a3c4c323b12fc264c",
+  "source_revision": "a0a29496ef0b124d64bfca0d8d787cc7f2ee898b",
   "substrate": "fedora:44",
   "architecture": "amd64",
   "sha256": "<sha256 of the native executable>"
@@ -36,10 +36,13 @@ claim image or device support.
 
 ## Release and runtime evidence
 
-The public [Linux Preview](https://github.com/jaydumisuni/Prime-Files/releases/tag/prime-files-linux-preview-20261224-owner)
-is built from this exact source revision and includes locally verified UI and
-peer transfer. Its Ubuntu 24.04 compatibility is not a Fedora 44 ABI or Prime
-Shell claim. Preserve independent Prime image proof: source lock and native
+The pinned shared native-glass revision is the common source baseline intended
+for Linux and Windows, including the approved 30% fresh default. The previous
+public [Linux Preview](https://github.com/jaydumisuni/Prime-Files/releases/tag/prime-files-linux-preview-20261224-owner)
+was built from `cecfb657a96ab53ac0818f2a3c4c323b12fc264c`; its earlier
+Ubuntu 24.04 runtime evidence does not qualify the new revision, Fedora 44 ABI
+or Prime Shell. New public release packaging is separate from this source pin.
+ Preserve independent Prime image proof: source lock and native
 payload hashes agree, the generation contains the corresponding default entry,
 Prime Shell exposes the admitted application, the window reaches first frame,
 and opening a real folder through the default association selects that folder.
