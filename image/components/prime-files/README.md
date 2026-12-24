@@ -12,7 +12,7 @@ provenance fields in `native-receipt.json`:
 ```json
 {
   "schema": "prime.component-native.v1",
-  "source_revision": "212f272cddccda0657285ca41ede1964bc8315f7",
+  "source_revision": "cecfb657a96ab53ac0818f2a3c4c323b12fc264c",
   "substrate": "fedora:44",
   "architecture": "amd64",
   "sha256": "<sha256 of the native executable>"
@@ -33,3 +33,15 @@ Test only the lightweight package/default association fixture with
 `python3 tests/test_prime_files_component.py`. It intentionally substitutes
 a system ELF in a temporary tree, does not run the application, and does not
 claim image or device support.
+
+## Release and runtime evidence
+
+The public [Linux Preview](https://github.com/jaydumisuni/Prime-Files/releases/tag/prime-files-linux-preview-20261224-owner)
+is built from this exact source revision and includes locally verified UI and
+peer transfer. Its Ubuntu 24.04 compatibility is not a Fedora 44 ABI or Prime
+Shell claim. Preserve independent Prime image proof: source lock and native
+payload hashes agree, the generation contains the corresponding default entry,
+Prime Shell exposes the admitted application, the window reaches first frame,
+and opening a real folder through the default association selects that folder.
+Record the generation identity and resulting observations. Failure at any step
+does not promote PF-9 or broaden the P1 boot requirements.

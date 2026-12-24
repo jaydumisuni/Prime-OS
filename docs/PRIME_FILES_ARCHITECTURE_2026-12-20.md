@@ -185,7 +185,7 @@ No gate may be marked complete from SIM preference alone.
 ## Desktop generation integration — 2026-12-24
 
 Prime Files, including its Prime Drop implementation, is pinned to
-`jaydumisuni/Prime-Files@212f272cddccda0657285ca41ede1964bc8315f7`
+`jaydumisuni/Prime-Files@cecfb657a96ab53ac0818f2a3c4c323b12fc264c`
 in the desktop component lock. The image component installer registers Prime
 Files for `inode/directory` and installs its directory-aware desktop entry;
 unrelated MIME defaults and per-user preferences remain intact.

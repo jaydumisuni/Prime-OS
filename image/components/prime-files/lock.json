@@ -2,7 +2,7 @@
   "schema": "prime.component-source.v1",
   "component": "prime-files",
   "repository": "https://github.com/jaydumisuni/Prime-Files",
-  "revision": "212f272cddccda0657285ca41ede1964bc8315f7",
+  "revision": "cecfb657a96ab53ac0818f2a3c4c323b12fc264c",
   "substrate": "fedora:44",
   "architecture": "amd64",
   "default_mime": "inode/directory",

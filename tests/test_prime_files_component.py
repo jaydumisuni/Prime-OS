@@ -56,6 +56,13 @@ class PrimeFilesComponent(unittest.TestCase):
             component.install(self.root, self.bundle, enabled=True, digest=self.digest)
         self.assertFalse(self.root.exists())
 
+    def test_refuse_stale_source_revision(self):
+        self.receipt["source_revision"] = "212f272cddccda0657285ca41ede1964bc8315f7"
+        self.write_receipt()
+        with self.assertRaises(ValueError):
+            component.install(self.root, self.bundle, enabled=True, digest=self.digest)
+        self.assertFalse(self.root.exists())
+
     def test_refuse_missing_payload(self):
         (self.bundle / "prime-files").unlink()
         with self.assertRaises(ValueError):
